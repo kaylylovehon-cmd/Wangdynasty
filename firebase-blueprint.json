@@ -1,0 +1,364 @@
+{
+  "entities": {
+    "WorkspaceConfig": {
+      "title": "WorkspaceConfig",
+      "description": "Shared workspace configuration including staff roles and LS Customs inventory balances.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 64 },
+        "roles": { "type": "array", "description": "List of available staff job role names" },
+        "lsInventoryBalances": { "type": "object", "description": "Map of LS Customs item ID to quantity" },
+        "menuPriceOverrides": { "type": "object", "description": "Map of menu ID to custom selling price" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "roles", "lsInventoryBalances", "updatedAt"]
+    },
+    "CustomMenu": {
+      "title": "CustomMenu",
+      "description": "Custom food or drink menu item with price and stock recipe per store.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 64 },
+        "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "storeId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "type": { "type": "string", "enum": ["food", "drink"] },
+        "price": { "type": "number" },
+        "image": { "type": "string", "maxLength": 500 },
+        "recipe": { "type": "object", "description": "Map of stock item ID to quantity required per dish" },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "id", "storeId", "name", "type", "price", "image", "recipe", "actorUid", "createdAt", "updatedAt"]
+    },
+    "CustomSetMenu": {
+      "title": "CustomSetMenu",
+      "description": "Custom promotional combo set menu with items and set price per store.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 64 },
+        "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "storeId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "code": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "price": { "type": "number" },
+        "summary": { "type": "string", "maxLength": 500 },
+        "items": { "type": "array" },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "id", "storeId", "code", "name", "price", "summary", "items", "actorUid", "createdAt", "updatedAt"]
+    },
+    "CustomStockItem": {
+      "title": "CustomStockItem",
+      "description": "Custom raw material or ingredient added to the stock catalog.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 64 },
+        "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "storeId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "price": { "type": "number" },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "icon": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "id", "storeId", "name", "price", "category", "icon", "actorUid", "createdAt", "updatedAt"]
+    },
+    "StaffUser": {
+      "title": "StaffUser",
+      "description": "Staff directory entry with name, assigned job role, and optional access control settings.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 64 },
+        "id": { "type": "number" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "pin": { "type": "string", "maxLength": 20 },
+        "accessType": { "type": "string", "maxLength": 40 },
+        "allowedStore": { "type": "string", "maxLength": 64 },
+        "accessLabel": { "type": "string", "maxLength": 120 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "id", "name", "role", "actorUid", "createdAt", "updatedAt"]
+    },
+    "AttendanceLog": {
+      "title": "AttendanceLog",
+      "description": "Staff attendance event log for clock-in, role switch, and clock-out.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 64 },
+        "id": { "type": "number" },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "action": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "timestamp": { "type": "string", "maxLength": 80 },
+        "isoTime": { "type": "string", "maxLength": 64 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "id", "userName", "role", "action", "timestamp", "isoTime", "actorUid", "createdAt"]
+    },
+    "SalaryRecord": {
+      "title": "SalaryRecord",
+      "description": "Weekly employee payroll record with base salary, incentive, and payout confirmation status.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 64 },
+        "id": { "type": "number" },
+        "employeeName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "hours": { "type": "number" },
+        "baseSalary": { "type": "number" },
+        "incentive": { "type": "number" },
+        "amount": { "type": "number" },
+        "isPaid": { "type": "boolean" },
+        "paidAt": { "type": "string", "maxLength": 80 },
+        "date": { "type": "string", "maxLength": 64 },
+        "sentToSummary": { "type": "boolean" },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "id", "employeeName", "role", "hours", "baseSalary", "incentive", "amount", "isPaid", "paidAt", "date", "actorUid", "createdAt", "updatedAt"]
+    },
+    "PayoutCancelLog": {
+      "title": "PayoutCancelLog",
+      "description": "Audit log for admin cancellations of paid salary records.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 64 },
+        "id": { "type": "number" },
+        "timestamp": { "type": "string", "maxLength": 80 },
+        "adminId": { "type": "string", "maxLength": 120 },
+        "adminName": { "type": "string", "maxLength": 120 },
+        "employeeName": { "type": "string", "maxLength": 120 },
+        "amount": { "type": "number" },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "id", "timestamp", "adminId", "adminName", "employeeName", "amount", "actorUid", "createdAt"]
+    },
+    "OpenShopSession": {
+      "title": "OpenShopSession",
+      "description": "Live store presence record showing which staff member has a store open.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 64 },
+        "storeId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "staffName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "openedAt": { "type": "string", "maxLength": 64 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "storeId", "staffName", "openedAt", "actorUid", "updatedAt"]
+    },
+    "ShopOrder": {
+      "title": "ShopOrder",
+      "description": "POS order and kitchen checklist item synchronized across store POS and kitchen displays.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 64 },
+        "id": { "type": "number" },
+        "billNo": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "storeId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "storeName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "memberId": { "type": "string", "maxLength": 64 },
+        "items": { "type": "array" },
+        "checklist": { "type": "array" },
+        "discountPercent": { "type": "number" },
+        "discountLabel": { "type": "string", "maxLength": 80 },
+        "subtotal": { "type": "number" },
+        "discountAmount": { "type": "number" },
+        "grandTotal": { "type": "number" },
+        "status": { "type": "string", "enum": ["kitchen", "cooked", "served", "paid"] },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "createdTime": { "type": "string", "maxLength": 40 },
+        "paidAt": { "type": "string", "maxLength": 64 },
+        "staffName": { "type": "string", "maxLength": 120 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "workspaceId",
+        "id",
+        "billNo",
+        "storeId",
+        "storeName",
+        "customerName",
+        "memberId",
+        "items",
+        "checklist",
+        "discountPercent",
+        "discountLabel",
+        "subtotal",
+        "discountAmount",
+        "grandTotal",
+        "status",
+        "createdAt",
+        "createdTime",
+        "staffName",
+        "actorUid",
+        "serverCreatedAt",
+        "updatedAt"
+      ]
+    },
+    "StockLog": {
+      "title": "StockLog",
+      "description": "Stock procurement log with item lines and generated receipt image data URL.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 64 },
+        "id": { "type": "number" },
+        "storeId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "storeName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "vatExempt": { "type": "boolean" },
+        "requester": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "dateTime": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "items": { "type": "array" },
+        "totalPieces": { "type": "number" },
+        "grandTotal": { "type": "number" },
+        "pendingDelete": { "type": "boolean" },
+        "receiptDataUrl": { "type": "string", "maxLength": 400000 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "workspaceId",
+        "id",
+        "storeId",
+        "storeName",
+        "vatExempt",
+        "requester",
+        "dateTime",
+        "createdAt",
+        "items",
+        "totalPieces",
+        "grandTotal",
+        "pendingDelete",
+        "actorUid",
+        "serverCreatedAt",
+        "updatedAt"
+      ]
+    },
+    "StockDeleteLog": {
+      "title": "StockDeleteLog",
+      "description": "Audit log for approved cancellations/deletions of Stock bills.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 64 },
+        "id": { "type": "number" },
+        "stockLogId": { "type": "number" },
+        "storeId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "storeName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "requester": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "dateTime": { "type": "string", "maxLength": 80 },
+        "totalPieces": { "type": "number" },
+        "grandTotal": { "type": "number" },
+        "cancelledBy": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "note": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "cancelledAt": { "type": "string", "maxLength": 80 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "workspaceId",
+        "id",
+        "stockLogId",
+        "storeId",
+        "storeName",
+        "requester",
+        "dateTime",
+        "totalPieces",
+        "grandTotal",
+        "cancelledBy",
+        "note",
+        "cancelledAt",
+        "actorUid",
+        "createdAt"
+      ]
+    },
+    "Member": {
+      "title": "Member",
+      "description": "Customer membership card with tier and expiration date.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 64 },
+        "id": { "type": "number" },
+        "code": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 60 },
+        "tier": { "type": "string", "enum": ["VVIP", "SILVER", "GOLD", "RED", "BLACK"] },
+        "expiresAt": { "type": "string", "maxLength": 64 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "id", "code", "name", "phone", "tier", "expiresAt", "actorUid", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/WorkspaceConfig" },
+      "description": "Shared workspace roles, LS inventory balances, and menu price overrides."
+    },
+    "/custom_menus/{menuId}": {
+      "schema": { "$ref": "#/entities/CustomMenu" },
+      "description": "Custom food/drink menus with prices and stock recipes per store."
+    },
+    "/custom_set_menus/{setId}": {
+      "schema": { "$ref": "#/entities/CustomSetMenu" },
+      "description": "Custom promotional combo set menus per store."
+    },
+    "/custom_stock_items/{itemId}": {
+      "schema": { "$ref": "#/entities/CustomStockItem" },
+      "description": "Custom raw materials and ingredients for stock ordering and recipes."
+    },
+    "/staff_users/{userId}": {
+      "schema": { "$ref": "#/entities/StaffUser" },
+      "description": "Staff user roster documents."
+    },
+    "/attendance_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AttendanceLog" },
+      "description": "Staff attendance log entries."
+    },
+    "/salary_records/{recordId}": {
+      "schema": { "$ref": "#/entities/SalaryRecord" },
+      "description": "Weekly salary calculation and payout status records."
+    },
+    "/payout_cancel_logs/{logId}": {
+      "schema": { "$ref": "#/entities/PayoutCancelLog" },
+      "description": "Admin payout cancellation audit records."
+    },
+    "/open_shop_sessions/{storeId}": {
+      "schema": { "$ref": "#/entities/OpenShopSession" },
+      "description": "Currently active store sessions."
+    },
+    "/shop_orders/{orderId}": {
+      "schema": { "$ref": "#/entities/ShopOrder" },
+      "description": "Live POS and kitchen orders across all 8 stores."
+    },
+    "/stock_logs/{logId}": {
+      "schema": { "$ref": "#/entities/StockLog" },
+      "description": "Stock purchase history and receipt records."
+    },
+    "/stock_delete_logs/{logId}": {
+      "schema": { "$ref": "#/entities/StockDeleteLog" },
+      "description": "Audit records of deleted/cancelled Stock bills."
+    },
+    "/members/{memberId}": {
+      "schema": { "$ref": "#/entities/Member" },
+      "description": "Registered customer memberships."
+    }
+  }
+}

@@ -1,0 +1,505 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ==================== GLOBAL HELPERS ====================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidWorkspaceId(data) {
+      return data.workspaceId is string && data.workspaceId == 'wangdynasty' && data.workspaceId.size() <= 64;
+    }
+
+    // ==================== ENTITY VALIDATORS ====================
+    function isValidWorkspaceConfig(data) {
+      return data.keys().hasAll(['workspaceId', 'roles', 'lsInventoryBalances', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'roles', 'lsInventoryBalances', 'menuPriceOverrides', 'updatedAt'])
+        && isValidWorkspaceId(data)
+        && data.roles is list && data.roles.size() >= 1 && data.roles.size() <= 30
+        && data.roles[0] is string && data.roles[0].size() >= 1 && data.roles[0].size() <= 80
+        && data.lsInventoryBalances is map
+        && (!data.keys().hasAny(['menuPriceOverrides']) || data.menuPriceOverrides is map)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomMenu(data) {
+      return data.keys().hasAll(['workspaceId', 'id', 'storeId', 'name', 'type', 'price', 'image', 'recipe', 'actorUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'id', 'storeId', 'name', 'type', 'price', 'image', 'recipe', 'actorUid', 'createdAt', 'updatedAt'])
+        && isValidWorkspaceId(data)
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 64
+        && data.storeId is string && data.storeId.size() >= 1 && data.storeId.size() <= 64
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.type in ['food', 'drink']
+        && data.price is number && data.price >= 0 && data.price <= 10000000
+        && data.image is string && data.image.size() <= 500
+        && data.recipe is map
+        && data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomSetMenu(data) {
+      return data.keys().hasAll(['workspaceId', 'id', 'storeId', 'code', 'name', 'price', 'summary', 'items', 'actorUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'id', 'storeId', 'code', 'name', 'price', 'summary', 'items', 'actorUid', 'createdAt', 'updatedAt'])
+        && isValidWorkspaceId(data)
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 64
+        && data.storeId is string && data.storeId.size() >= 1 && data.storeId.size() <= 64
+        && data.code is string && data.code.size() >= 1 && data.code.size() <= 40
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.price is number && data.price >= 0 && data.price <= 10000000
+        && data.summary is string && data.summary.size() <= 500
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 50
+        && data.items[0] is map
+        && data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomStockItem(data) {
+      return data.keys().hasAll(['workspaceId', 'id', 'storeId', 'name', 'price', 'category', 'icon', 'actorUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'id', 'storeId', 'name', 'price', 'category', 'icon', 'actorUid', 'createdAt', 'updatedAt'])
+        && isValidWorkspaceId(data)
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 64
+        && data.storeId is string && data.storeId.size() >= 1 && data.storeId.size() <= 64
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.price is number && data.price >= 0 && data.price <= 10000000
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && data.icon is string && data.icon.size() >= 1 && data.icon.size() <= 20
+        && data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStaffUser(data) {
+      return data.keys().hasAll(['workspaceId', 'id', 'name', 'role', 'actorUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'id', 'name', 'role', 'pin', 'accessType', 'allowedStore', 'accessLabel', 'actorUid', 'createdAt', 'updatedAt'])
+        && isValidWorkspaceId(data)
+        && (data.id is number || (data.id is string && data.id.size() <= 64))
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.role is string && data.role.size() >= 1 && data.role.size() <= 80
+        && (!data.keys().hasAny(['pin']) || (data.pin is string && data.pin.size() <= 20))
+        && (!data.keys().hasAny(['accessType']) || (data.accessType is string && data.accessType.size() <= 40))
+        && (!data.keys().hasAny(['allowedStore']) || (data.allowedStore is string && data.allowedStore.size() <= 64))
+        && (!data.keys().hasAny(['accessLabel']) || (data.accessLabel is string && data.accessLabel.size() <= 120))
+        && data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAttendanceLog(data) {
+      return data.keys().hasAll(['workspaceId', 'id', 'userName', 'role', 'action', 'timestamp', 'isoTime', 'actorUid', 'createdAt'])
+        && data.keys().hasOnly(['workspaceId', 'id', 'userName', 'role', 'action', 'timestamp', 'isoTime', 'actorUid', 'createdAt'])
+        && isValidWorkspaceId(data)
+        && data.id is number
+        && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 120
+        && data.role is string && data.role.size() >= 1 && data.role.size() <= 80
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 80
+        && data.timestamp is string && data.timestamp.size() <= 80
+        && data.isoTime is string && data.isoTime.size() <= 64
+        && data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSalaryRecord(data) {
+      return data.keys().hasAll(['workspaceId', 'id', 'employeeName', 'role', 'hours', 'baseSalary', 'incentive', 'amount', 'isPaid', 'paidAt', 'date', 'actorUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'id', 'employeeName', 'role', 'hours', 'baseSalary', 'incentive', 'amount', 'isPaid', 'paidAt', 'date', 'sentToSummary', 'actorUid', 'createdAt', 'updatedAt'])
+        && isValidWorkspaceId(data)
+        && data.id is number
+        && data.employeeName is string && data.employeeName.size() >= 1 && data.employeeName.size() <= 120
+        && data.role is string && data.role.size() >= 1 && data.role.size() <= 80
+        && data.hours is number && data.hours >= 0 && data.hours <= 1000
+        && data.baseSalary is number && data.baseSalary >= 0 && data.baseSalary <= 10000000
+        && data.incentive is number && data.incentive >= 0 && data.incentive <= 10000000
+        && data.amount is number && data.amount >= 0 && data.amount <= 20000000
+        && data.isPaid is bool
+        && data.paidAt is string && data.paidAt.size() <= 80
+        && data.date is string && data.date.size() <= 64
+        && (!data.keys().hasAny(['sentToSummary']) || data.sentToSummary is bool)
+        && data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPayoutCancelLog(data) {
+      return data.keys().hasAll(['workspaceId', 'id', 'timestamp', 'adminId', 'adminName', 'employeeName', 'amount', 'actorUid', 'createdAt'])
+        && data.keys().hasOnly(['workspaceId', 'id', 'timestamp', 'adminId', 'adminName', 'employeeName', 'amount', 'actorUid', 'createdAt'])
+        && isValidWorkspaceId(data)
+        && data.id is number
+        && data.timestamp is string && data.timestamp.size() <= 80
+        && data.adminId is string && data.adminId.size() >= 1 && data.adminId.size() <= 120
+        && data.adminName is string && data.adminName.size() >= 1 && data.adminName.size() <= 120
+        && data.employeeName is string && data.employeeName.size() >= 1 && data.employeeName.size() <= 120
+        && data.amount is number && data.amount >= 0
+        && data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
+    function isValidOpenShopSession(data) {
+      return data.keys().hasAll(['workspaceId', 'storeId', 'staffName', 'openedAt', 'actorUid', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'storeId', 'staffName', 'openedAt', 'actorUid', 'updatedAt'])
+        && isValidWorkspaceId(data)
+        && data.storeId is string && data.storeId.size() >= 1 && data.storeId.size() <= 64
+        && data.staffName is string && data.staffName.size() >= 1 && data.staffName.size() <= 120
+        && data.openedAt is string && data.openedAt.size() <= 64
+        && data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidShopOrder(data) {
+      return data.keys().hasAll([
+          'workspaceId', 'id', 'billNo', 'storeId', 'storeName', 'customerName',
+          'memberId', 'items', 'checklist', 'discountPercent', 'discountLabel',
+          'subtotal', 'discountAmount', 'grandTotal', 'status', 'createdAt',
+          'createdTime', 'staffName', 'actorUid', 'serverCreatedAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'workspaceId', 'id', 'billNo', 'storeId', 'storeName', 'customerName',
+          'memberId', 'items', 'checklist', 'discountPercent', 'discountLabel',
+          'subtotal', 'discountAmount', 'grandTotal', 'status', 'createdAt',
+          'createdTime', 'paidAt', 'staffName', 'actorUid', 'serverCreatedAt', 'updatedAt'
+        ])
+        && isValidWorkspaceId(data)
+        && data.id is number
+        && data.billNo is string && data.billNo.size() >= 1 && data.billNo.size() <= 40
+        && data.storeId is string && data.storeId.size() >= 1 && data.storeId.size() <= 64
+        && data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 120
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120
+        && (data.memberId is string && data.memberId.size() <= 64)
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 200
+        && data.items[0] is map
+        && data.checklist is list && data.checklist.size() >= 1 && data.checklist.size() <= 300
+        && data.checklist[0] is map
+        && data.discountPercent is number && data.discountPercent >= 0 && data.discountPercent <= 100
+        && data.discountLabel is string && data.discountLabel.size() <= 80
+        && data.subtotal is number && data.subtotal >= 0
+        && data.discountAmount is number && data.discountAmount >= 0
+        && data.grandTotal is number && data.grandTotal >= 0
+        && data.status in ['kitchen', 'cooked', 'served', 'paid']
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.createdTime is string && data.createdTime.size() <= 40
+        && (!data.keys().hasAny(['paidAt']) || (data.paidAt is string && data.paidAt.size() <= 64))
+        && data.staffName is string && data.staffName.size() <= 120
+        && data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128
+        && data.serverCreatedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStockLog(data) {
+      return data.keys().hasAll([
+          'workspaceId', 'id', 'storeId', 'storeName', 'vatExempt', 'requester',
+          'dateTime', 'createdAt', 'items', 'totalPieces', 'grandTotal',
+          'pendingDelete', 'actorUid', 'serverCreatedAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'workspaceId', 'id', 'storeId', 'storeName', 'vatExempt', 'requester',
+          'dateTime', 'createdAt', 'items', 'totalPieces', 'grandTotal',
+          'pendingDelete', 'receiptDataUrl', 'actorUid', 'serverCreatedAt', 'updatedAt'
+        ])
+        && isValidWorkspaceId(data)
+        && data.id is number
+        && data.storeId is string && data.storeId.size() >= 1 && data.storeId.size() <= 64
+        && data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 120
+        && data.vatExempt is bool
+        && data.requester is string && data.requester.size() >= 1 && data.requester.size() <= 120
+        && data.dateTime is string && data.dateTime.size() <= 80
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 200
+        && data.items[0] is map
+        && data.totalPieces is number && data.totalPieces >= 0
+        && data.grandTotal is number && data.grandTotal >= 0
+        && data.pendingDelete is bool
+        && (!data.keys().hasAny(['receiptDataUrl']) || (data.receiptDataUrl is string && data.receiptDataUrl.size() <= 400000))
+        && data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128
+        && data.serverCreatedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStockDeleteLog(data) {
+      return data.keys().hasAll([
+          'workspaceId', 'id', 'stockLogId', 'storeId', 'storeName', 'requester',
+          'dateTime', 'totalPieces', 'grandTotal', 'cancelledBy', 'note',
+          'cancelledAt', 'actorUid', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'workspaceId', 'id', 'stockLogId', 'storeId', 'storeName', 'requester',
+          'dateTime', 'totalPieces', 'grandTotal', 'cancelledBy', 'note',
+          'cancelledAt', 'actorUid', 'createdAt'
+        ])
+        && isValidWorkspaceId(data)
+        && data.id is number
+        && data.stockLogId is number
+        && data.storeId is string && data.storeId.size() >= 1 && data.storeId.size() <= 64
+        && data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 120
+        && data.requester is string && data.requester.size() >= 1 && data.requester.size() <= 120
+        && data.dateTime is string && data.dateTime.size() <= 80
+        && data.totalPieces is number && data.totalPieces >= 0
+        && data.grandTotal is number && data.grandTotal >= 0
+        && data.cancelledBy is string && data.cancelledBy.size() >= 1 && data.cancelledBy.size() <= 120
+        && data.note is string && data.note.size() >= 1 && data.note.size() <= 200
+        && data.cancelledAt is string && data.cancelledAt.size() <= 80
+        && data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
+    function isValidMember(data) {
+      return data.keys().hasAll(['workspaceId', 'id', 'code', 'name', 'phone', 'tier', 'expiresAt', 'actorUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'id', 'code', 'name', 'phone', 'tier', 'expiresAt', 'actorUid', 'createdAt', 'updatedAt'])
+        && isValidWorkspaceId(data)
+        && data.id is number
+        && data.code is string && data.code.size() >= 1 && data.code.size() <= 40
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.phone is string && data.phone.size() <= 60
+        && data.tier in ['VVIP', 'SILVER', 'GOLD', 'RED', 'BLACK']
+        && data.expiresAt is string && data.expiresAt.size() <= 64
+        && data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ==================== COLLECTION RULES ====================
+    match /test/connection {
+      allow get: if database == '(default)' || database != '';
+    }
+
+    match /admins/{uid} {
+      allow get: if request.auth != null && isValidId(uid) && request.auth.uid == uid;
+      allow list, write: if false;
+    }
+
+    match /workspaces/{workspaceId} {
+      allow get: if isValidId(workspaceId) && workspaceId == 'wangdynasty';
+      allow create: if isValidId(workspaceId) && workspaceId == 'wangdynasty'
+        && isValidWorkspaceConfig(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(workspaceId) && workspaceId == 'wangdynasty'
+        && isValidWorkspaceConfig(incoming())
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['roles', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['lsInventoryBalances', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['menuPriceOverrides', 'updatedAt'])
+        );
+    }
+
+    match /custom_menus/{menuId} {
+      allow get: if isValidId(menuId) && existing().workspaceId == 'wangdynasty';
+      allow list: if existing().workspaceId == 'wangdynasty';
+      allow create: if isValidId(menuId)
+        && isValidCustomMenu(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(menuId)
+        && isValidCustomMenu(incoming())
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().id == existing().id
+        && incoming().storeId == existing().storeId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'type', 'price', 'image', 'recipe', 'updatedAt']);
+      allow delete: if isValidId(menuId) && existing().workspaceId == 'wangdynasty';
+    }
+
+    match /custom_set_menus/{setId} {
+      allow get: if isValidId(setId) && existing().workspaceId == 'wangdynasty';
+      allow list: if existing().workspaceId == 'wangdynasty';
+      allow create: if isValidId(setId)
+        && isValidCustomSetMenu(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(setId)
+        && isValidCustomSetMenu(incoming())
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().id == existing().id
+        && incoming().storeId == existing().storeId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['code', 'name', 'price', 'summary', 'items', 'updatedAt']);
+      allow delete: if isValidId(setId) && existing().workspaceId == 'wangdynasty';
+    }
+
+    match /custom_stock_items/{itemId} {
+      allow get: if isValidId(itemId) && existing().workspaceId == 'wangdynasty';
+      allow list: if existing().workspaceId == 'wangdynasty';
+      allow create: if isValidId(itemId)
+        && isValidCustomStockItem(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(itemId)
+        && isValidCustomStockItem(incoming())
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().id == existing().id
+        && incoming().storeId == existing().storeId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'price', 'category', 'icon', 'updatedAt']);
+      allow delete: if isValidId(itemId) && existing().workspaceId == 'wangdynasty';
+    }
+
+    match /staff_users/{userId} {
+      allow get: if isValidId(userId) && existing().workspaceId == 'wangdynasty';
+      allow list: if existing().workspaceId == 'wangdynasty';
+      allow create: if isValidId(userId)
+        && isValidStaffUser(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isValidStaffUser(incoming())
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'updatedAt']);
+      allow delete: if isValidId(userId) && existing().workspaceId == 'wangdynasty';
+    }
+
+    match /attendance_logs/{logId} {
+      allow get: if isValidId(logId) && existing().workspaceId == 'wangdynasty';
+      allow list: if existing().workspaceId == 'wangdynasty';
+      allow create: if isValidId(logId)
+        && isValidAttendanceLog(incoming())
+        && incoming().createdAt == request.time;
+      allow delete: if isValidId(logId) && existing().workspaceId == 'wangdynasty';
+    }
+
+    match /salary_records/{recordId} {
+      allow get: if isValidId(recordId) && existing().workspaceId == 'wangdynasty';
+      allow list: if existing().workspaceId == 'wangdynasty';
+      allow create: if isValidId(recordId)
+        && isValidSalaryRecord(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(recordId)
+        && isValidSalaryRecord(incoming())
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['role', 'hours', 'baseSalary', 'amount', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['hours', 'baseSalary', 'amount', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['baseSalary', 'amount', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['incentive', 'amount', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['sentToSummary', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['isPaid', 'paidAt', 'updatedAt'])
+        );
+      allow delete: if isValidId(recordId) && existing().workspaceId == 'wangdynasty';
+    }
+
+    match /payout_cancel_logs/{logId} {
+      allow get: if isValidId(logId) && existing().workspaceId == 'wangdynasty';
+      allow list: if existing().workspaceId == 'wangdynasty';
+      allow create: if isValidId(logId)
+        && isValidPayoutCancelLog(incoming())
+        && incoming().createdAt == request.time;
+    }
+
+    match /open_shop_sessions/{storeId} {
+      allow get: if isValidId(storeId) && existing().workspaceId == 'wangdynasty';
+      allow list: if existing().workspaceId == 'wangdynasty';
+      allow create: if isValidId(storeId)
+        && isValidOpenShopSession(incoming())
+        && incoming().storeId == storeId
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(storeId)
+        && isValidOpenShopSession(incoming())
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().storeId == existing().storeId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['staffName', 'openedAt', 'actorUid', 'updatedAt']);
+      allow delete: if isValidId(storeId) && existing().workspaceId == 'wangdynasty';
+    }
+
+    match /shop_orders/{orderId} {
+      allow get: if isValidId(orderId) && existing().workspaceId == 'wangdynasty';
+      allow list: if existing().workspaceId == 'wangdynasty';
+      allow create: if isValidId(orderId)
+        && isValidShopOrder(incoming())
+        && incoming().status == 'kitchen'
+        && incoming().serverCreatedAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(orderId)
+        && isValidShopOrder(incoming())
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().id == existing().id
+        && incoming().billNo == existing().billNo
+        && incoming().serverCreatedAt == existing().serverCreatedAt
+        && incoming().updatedAt == request.time
+        && (
+          (existing().status != 'paid' && incoming().diff(existing()).affectedKeys().hasOnly(['checklist', 'updatedAt'])) ||
+          (existing().status == 'kitchen' && incoming().status == 'cooked' && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'checklist', 'updatedAt'])
+          )) ||
+          ((existing().status == 'cooked' || existing().status == 'kitchen') && incoming().status == 'served' && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'checklist', 'updatedAt'])
+          )) ||
+          (existing().status == 'served' && incoming().status == 'paid' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paidAt', 'updatedAt'])) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'customerName', 'memberId', 'items', 'checklist',
+            'discountPercent', 'discountLabel', 'subtotal',
+            'discountAmount', 'grandTotal', 'updatedAt'
+          ])
+        );
+      allow delete: if isValidId(orderId) && existing().workspaceId == 'wangdynasty';
+    }
+
+    match /stock_logs/{logId} {
+      allow get: if isValidId(logId) && existing().workspaceId == 'wangdynasty';
+      allow list: if existing().workspaceId == 'wangdynasty';
+      allow create: if isValidId(logId)
+        && isValidStockLog(incoming())
+        && incoming().pendingDelete == false
+        && incoming().serverCreatedAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(logId)
+        && isValidStockLog(incoming())
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().id == existing().id
+        && incoming().serverCreatedAt == existing().serverCreatedAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['pendingDelete', 'updatedAt']);
+      allow delete: if isValidId(logId) && existing().workspaceId == 'wangdynasty' && existing().pendingDelete == true;
+    }
+
+    match /stock_delete_logs/{logId} {
+      allow get: if isValidId(logId) && existing().workspaceId == 'wangdynasty';
+      allow list: if existing().workspaceId == 'wangdynasty';
+      allow create: if isValidId(logId)
+        && isValidStockDeleteLog(incoming())
+        && incoming().createdAt == request.time;
+    }
+
+    match /members/{memberId} {
+      allow get: if isValidId(memberId) && existing().workspaceId == 'wangdynasty';
+      allow list: if existing().workspaceId == 'wangdynasty';
+      allow create: if isValidId(memberId)
+        && isValidMember(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(memberId)
+        && isValidMember(incoming())
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().id == existing().id
+        && incoming().code == existing().code
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['tier', 'expiresAt', 'updatedAt']);
+      allow delete: if isValidId(memberId) && existing().workspaceId == 'wangdynasty';
+    }
+  }
+}

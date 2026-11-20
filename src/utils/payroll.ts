@@ -1,0 +1,621 @@
+import { calculateWeeklyBaseSalary } from '../data/catalogs';
+import type { AttendanceLog, SalaryRecord, StaffUser } from '../types';
+
+export interface AttendanceWorkSession {
+  sessionId: string;
+  employeeName: string;
+  role: string;
+  dateKey: string;
+  startIso: string;
+  endIso: string | null;
+  startDisplay: string;
+  endDisplay: string;
+  endAction?: string;
+  hours: number;
+  isActive: boolean;
+  estimatedBaseSalary: number;
+}
+
+export interface AttendanceShiftRow {
+  sessionId: string;
+  dateKey: string;
+  dateDisplay: string;
+  employeeName: string;
+  clockInTime: string;
+  clockOutTime: string;
+  status: 'active' | 'clocked_out' | 'auto_closed' | 'switched';
+  statusLabel: string;
+  role: string;
+  hours: number;
+  sortMs: number;
+}
+
+export interface EmployeeWorkSummary {
+  employeeName: string;
+  primaryRole: string;
+  totalHours: number;
+  hoursByRole: Record<string, number>;
+  sessionCount: number;
+  activeNow: boolean;
+  estimatedBaseSalary: number;
+  sessions: AttendanceWorkSession[];
+  rawLogs: AttendanceLog[];
+}
+
+export interface SunSatWeekBounds {
+  weekKey: string;
+  startKey: string;
+  endKey: string;
+  thaiRangeLabel: string;
+}
+
+export function normalizeStaffDisplayName(name: string | undefined): string {
+  const trimmed = String(name || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.toLowerCase() === 'kenzo wamg') return 'Kenzo Wang';
+  return trimmed;
+}
+
+export function toLocalDateStr(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function formatThaiDateFromDateKey(dateKey: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey);
+  if (!m) return dateKey;
+  const yearBe = Number(m[1]) + 543;
+  return `${m[3]}/${m[2]}/${yearBe}`;
+}
+
+export function formatTimeFromIso(isoStr: string | null | undefined): string {
+  if (!isoStr) return '—';
+  const d = new Date(isoStr);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleTimeString('th-TH', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  });
+}
+
+export function parseFlexibleDateStr(dateStr?: string): string | null {
+  if (!dateStr) return null;
+  const s = dateStr.trim();
+  if (!s) return null;
+
+  const isoMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+  if (isoMatch) {
+    return `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`;
+  }
+
+  const slashMatch = /^(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(s);
+  if (slashMatch) {
+    const day = slashMatch[1].padStart(2, '0');
+    const month = slashMatch[2].padStart(2, '0');
+    let year = Number(slashMatch[3]);
+    if (year >= 2400) year -= 543;
+    return `${year}-${month}-${day}`;
+  }
+
+  const parsed = new Date(s);
+  if (!Number.isNaN(parsed.getTime())) {
+    return toLocalDateStr(parsed);
+  }
+  return null;
+}
+
+export function getSunSatWeekBounds(dateInput?: Date | string): SunSatWeekBounds {
+  let baseDate: Date;
+  if (dateInput instanceof Date) {
+    baseDate = new Date(
+      dateInput.getFullYear(),
+      dateInput.getMonth(),
+      dateInput.getDate()
+    );
+  } else if (typeof dateInput === 'string' && dateInput.trim()) {
+    const key = parseFlexibleDateStr(dateInput);
+    if (key) {
+      const [y, m, d] = key.split('-').map(Number);
+      baseDate = new Date(y, m - 1, d);
+    } else {
+      const now = new Date();
+      baseDate = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    }
+  } else {
+    const now = new Date();
+    baseDate = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  }
+
+  const dayOfWeek = baseDate.getDay(); // 0 = Sunday, 6 = Saturday
+  const sunday = new Date(
+    baseDate.getFullYear(),
+    baseDate.getMonth(),
+    baseDate.getDate() - dayOfWeek
+  );
+  const saturday = new Date(
+    sunday.getFullYear(),
+    sunday.getMonth(),
+    sunday.getDate() + 6
+  );
+
+  const startKey = toLocalDateStr(sunday);
+  const endKey = toLocalDateStr(saturday);
+  return {
+    weekKey: `${startKey}__${endKey}`,
+    startKey,
+    endKey,
+    thaiRangeLabel: `${formatThaiDateFromDateKey(startKey)} - ${formatThaiDateFromDateKey(endKey)}`,
+  };
+}
+
+export function getPreviousSunSatWeekBounds(now: Date = new Date()): SunSatWeekBounds {
+  const thisWeek = getSunSatWeekBounds(now);
+  const [y, m, d] = thisWeek.startKey.split('-').map(Number);
+  const prevSun = new Date(y, m - 1, d - 7);
+  return getSunSatWeekBounds(prevSun);
+}
+
+export function isIsoOrDateInRange(
+  dateStr: string | undefined,
+  startDate: string,
+  endDate: string
+): boolean {
+  if (!startDate && !endDate) return true;
+  const normalized = parseFlexibleDateStr(dateStr);
+  if (!normalized) return true;
+  if (startDate && normalized < startDate) return false;
+  if (endDate && normalized > endDate) return false;
+  return true;
+}
+
+export function doesDateOrWeekOverlapRange(
+  dateStr: string | undefined,
+  startDate: string,
+  endDate: string
+): boolean {
+  if (!startDate && !endDate) return true;
+  const raw = String(dateStr || '').trim();
+  if (!raw) return true;
+  if (raw.includes(' - ')) {
+    const parts = raw.split(' - ');
+    const wStart = parseFlexibleDateStr(parts[0]);
+    const wEnd = parseFlexibleDateStr(parts[1]);
+    if (wStart && wEnd) {
+      if (endDate && wStart > endDate) return false;
+      if (startDate && wEnd < startDate) return false;
+      return true;
+    }
+  }
+  return isIsoOrDateInRange(raw, startDate, endDate);
+}
+
+export function parseDateRangeFromLabel(
+  dateLabel: string | undefined,
+  fallbackStart: string = '',
+  fallbackEnd: string = ''
+): { startKey: string; endKey: string } {
+  const raw = String(dateLabel || '').trim();
+  if (raw.includes(' - ')) {
+    const parts = raw.split(' - ');
+    const wStart = parseFlexibleDateStr(parts[0]);
+    const wEnd = parseFlexibleDateStr(parts[1]);
+    if (wStart && wEnd) {
+      return { startKey: wStart, endKey: wEnd };
+    }
+  }
+  const single = parseFlexibleDateStr(raw);
+  if (single) {
+    const wb = getSunSatWeekBounds(single);
+    return { startKey: wb.startKey, endKey: wb.endKey };
+  }
+  return { startKey: fallbackStart, endKey: fallbackEnd };
+}
+
+export function isJobPayrollRole(role: string): boolean {
+  const r = String(role || '').trim();
+  return r === 'บอดี้การ์ด' || r === 'ร้านอาหาร' || r === 'นักร้อง' || r === 'อู่ LS';
+}
+
+export function formatHoursDuration(hours: number): string {
+  const totalMins = Math.round(Math.max(0, hours) * 60);
+  const h = Math.floor(totalMins / 60);
+  const m = totalMins % 60;
+  if (h === 0) return `${m} นาที`;
+  if (m === 0) return `${h} ชม.`;
+  return `${h} ชม. ${m} นาที`;
+}
+
+export function buildAttendanceWorkSummaries(
+  attendanceLogs: AttendanceLog[],
+  users: StaffUser[],
+  startDate: string,
+  endDate: string,
+  nowMs: number = Date.now()
+): EmployeeWorkSummary[] {
+  const chronologicalLogs = [...(attendanceLogs || [])].sort((a, b) => {
+    const ta = new Date(a.isoTime || 0).getTime();
+    const tb = new Date(b.isoTime || 0).getTime();
+    if (ta !== tb) return ta - tb;
+    return Number(a.id) - Number(b.id);
+  });
+
+  const rawLogsByUser = new Map<string, AttendanceLog[]>();
+  const sessionsByUser = new Map<string, AttendanceWorkSession[]>();
+  const displayNameByKey = new Map<string, string>();
+  const primaryRoleByKey = new Map<string, string>();
+
+  (users || []).forEach((u) => {
+    const cleanName = normalizeStaffDisplayName(u.name);
+    if (!cleanName) return;
+    const key = cleanName.toLowerCase();
+    displayNameByKey.set(key, cleanName);
+    primaryRoleByKey.set(key, u.role || 'ร้านอาหาร');
+  });
+
+  const openShiftByUser = new Map<string, AttendanceLog>();
+
+  const pushSegment = (
+    userKey: string,
+    displayName: string,
+    role: string,
+    startIso: string,
+    startDisplay: string,
+    endIso: string | null,
+    endDisplay: string,
+    durationMs: number,
+    isActive: boolean,
+    sessionId: string,
+    endAction?: string
+  ) => {
+    const hours = Math.max(0, Math.round((durationMs / 3600000) * 100) / 100);
+    const parsedStart = new Date(startIso);
+    const dateKey = !Number.isNaN(parsedStart.getTime())
+      ? toLocalDateStr(parsedStart)
+      : toLocalDateStr(new Date(nowMs));
+
+    const session: AttendanceWorkSession = {
+      sessionId,
+      employeeName: displayName,
+      role,
+      dateKey,
+      startIso,
+      endIso,
+      startDisplay,
+      endDisplay,
+      endAction,
+      hours,
+      isActive,
+      estimatedBaseSalary: isJobPayrollRole(role)
+        ? calculateWeeklyBaseSalary(role, hours)
+        : 0,
+    };
+
+    const list = sessionsByUser.get(userKey) || [];
+    list.push(session);
+    sessionsByUser.set(userKey, list);
+  };
+
+  chronologicalLogs.forEach((log) => {
+    const cleanName = normalizeStaffDisplayName(log.userName);
+    if (!cleanName) return;
+    const key = cleanName.toLowerCase();
+    if (!displayNameByKey.has(key)) {
+      displayNameByKey.set(key, cleanName);
+    }
+
+    const logList = rawLogsByUser.get(key) || [];
+    logList.push({ ...log, userName: cleanName });
+    rawLogsByUser.set(key, logList);
+
+    const action = String(log.action || 'ลงชื่อเข้างาน').trim();
+    const role = String(log.role || primaryRoleByKey.get(key) || 'ร้านอาหาร').trim();
+    const openStart = openShiftByUser.get(key);
+    const tCur = new Date(log.isoTime || 0).getTime();
+
+    if (action === 'ออกงาน' || action.startsWith('ออกงาน')) {
+      if (openStart) {
+        const tStart = new Date(openStart.isoTime || 0).getTime();
+        const duration =
+          !Number.isNaN(tStart) && !Number.isNaN(tCur) ? Math.max(0, tCur - tStart) : 0;
+        pushSegment(
+          key,
+          cleanName,
+          openStart.role || role,
+          openStart.isoTime,
+          openStart.timestamp,
+          log.isoTime,
+          log.timestamp,
+          duration,
+          false,
+          `sess_${openStart.id}_${log.id}`,
+          action
+        );
+        openShiftByUser.delete(key);
+      }
+    } else if (action === 'สลับตำแหน่งงาน') {
+      if (openStart) {
+        const tStart = new Date(openStart.isoTime || 0).getTime();
+        const duration =
+          !Number.isNaN(tStart) && !Number.isNaN(tCur) ? Math.max(0, tCur - tStart) : 0;
+        pushSegment(
+          key,
+          cleanName,
+          openStart.role || role,
+          openStart.isoTime,
+          openStart.timestamp,
+          log.isoTime,
+          log.timestamp,
+          duration,
+          false,
+          `sess_${openStart.id}_${log.id}`,
+          'สลับตำแหน่งงาน'
+        );
+      }
+      openShiftByUser.set(key, { ...log, userName: cleanName, role });
+      primaryRoleByKey.set(key, role);
+    } else {
+      if (openStart) {
+        const tStart = new Date(openStart.isoTime || 0).getTime();
+        const gapMs =
+          !Number.isNaN(tStart) && !Number.isNaN(tCur) ? Math.max(0, tCur - tStart) : 0;
+        const maxGap = 12 * 3600000;
+        pushSegment(
+          key,
+          cleanName,
+          openStart.role || role,
+          openStart.isoTime,
+          openStart.timestamp,
+          log.isoTime,
+          `${log.timestamp} (ปิดรอบอัตโนมัติ)`,
+          gapMs <= maxGap ? gapMs : 0,
+          false,
+          `sess_${openStart.id}_auto_${log.id}`,
+          'ออกงานอัตโนมัติ (เข้างานใหม่)'
+        );
+      }
+      openShiftByUser.set(key, { ...log, userName: cleanName, role });
+      if (!primaryRoleByKey.has(key) || primaryRoleByKey.get(key) === 'Admin') {
+        primaryRoleByKey.set(key, role);
+      }
+    }
+  });
+
+  openShiftByUser.forEach((openStart, key) => {
+    const cleanName = displayNameByKey.get(key) || normalizeStaffDisplayName(openStart.userName);
+    const tStart = new Date(openStart.isoTime || 0).getTime();
+    const rawElapsed = !Number.isNaN(tStart) ? Math.max(0, nowMs - tStart) : 0;
+    const cappedElapsed = Math.min(rawElapsed, 16 * 3600000);
+    pushSegment(
+      key,
+      cleanName,
+      openStart.role || primaryRoleByKey.get(key) || 'ร้านอาหาร',
+      openStart.isoTime,
+      openStart.timestamp,
+      null,
+      'กำลังทำงานอยู่',
+      cappedElapsed,
+      true,
+      `sess_active_${openStart.id}`,
+      'กำลังทำงาน'
+    );
+  });
+
+  const allKeys = new Set<string>([
+    ...displayNameByKey.keys(),
+    ...sessionsByUser.keys(),
+    ...rawLogsByUser.keys(),
+  ]);
+
+  const summaries: EmployeeWorkSummary[] = [];
+
+  allKeys.forEach((key) => {
+    const name = displayNameByKey.get(key) || key;
+    const allSessions = sessionsByUser.get(key) || [];
+    const filteredSessions = allSessions.filter((s) => {
+      if (startDate && s.dateKey < startDate) return false;
+      if (endDate && s.dateKey > endDate) return false;
+      return true;
+    });
+
+    const allRawLogs = (rawLogsByUser.get(key) || []).filter((l) =>
+      isIsoOrDateInRange(l.isoTime, startDate, endDate)
+    );
+
+    const hoursByRole: Record<string, number> = {};
+    let totalHours = 0;
+    let activeNow = false;
+
+    filteredSessions.forEach((s) => {
+      totalHours += s.hours;
+      hoursByRole[s.role] = Math.round(((hoursByRole[s.role] || 0) + s.hours) * 100) / 100;
+      if (s.isActive) activeNow = true;
+    });
+    totalHours = Math.round(totalHours * 100) / 100;
+
+    let estimatedBaseSalary = 0;
+    Object.entries(hoursByRole).forEach(([role, hrs]) => {
+      if (isJobPayrollRole(role) && hrs > 0) {
+        estimatedBaseSalary += calculateWeeklyBaseSalary(role, hrs);
+      }
+    });
+
+    const primaryRole =
+      Object.keys(hoursByRole)[0] || primaryRoleByKey.get(key) || 'ร้านอาหาร';
+
+    summaries.push({
+      employeeName: name,
+      primaryRole,
+      totalHours,
+      hoursByRole,
+      sessionCount: filteredSessions.length,
+      activeNow,
+      estimatedBaseSalary,
+      sessions: [...filteredSessions].sort(
+        (a, b) => new Date(b.startIso).getTime() - new Date(a.startIso).getTime()
+      ),
+      rawLogs: [...allRawLogs].sort((a, b) => Number(b.id) - Number(a.id)),
+    });
+  });
+
+  return summaries.sort((a, b) => {
+    if (a.activeNow !== b.activeNow) return a.activeNow ? -1 : 1;
+    if (b.totalHours !== a.totalHours) return b.totalHours - a.totalHours;
+    return a.employeeName.localeCompare(b.employeeName, 'en', { sensitivity: 'base' });
+  });
+}
+
+export function buildAttendanceShiftRows(
+  attendanceLogs: AttendanceLog[],
+  startDate: string,
+  endDate: string,
+  nowMs: number = Date.now()
+): AttendanceShiftRow[] {
+  const summaries = buildAttendanceWorkSummaries(
+    attendanceLogs,
+    [],
+    startDate,
+    endDate,
+    nowMs
+  );
+
+  const rows: AttendanceShiftRow[] = [];
+  summaries.forEach((emp) => {
+    emp.sessions.forEach((sess) => {
+      const endAct = String(sess.endAction || '');
+      let status: AttendanceShiftRow['status'] = 'clocked_out';
+      let statusLabel = 'ออกงานแล้ว';
+
+      if (sess.isActive) {
+        status = 'active';
+        statusLabel = 'กำลังทำงาน';
+      } else if (endAct.includes('ปิดเว็บ') || endAct.includes('อัตโนมัติ')) {
+        status = 'auto_closed';
+        statusLabel = endAct || 'ออกงานอัตโนมัติ (ปิดเว็บ)';
+      } else if (endAct === 'สลับตำแหน่งงาน') {
+        status = 'switched';
+        statusLabel = 'สลับตำแหน่งงาน';
+      }
+
+      const sortMs = new Date(sess.startIso || 0).getTime() || 0;
+      rows.push({
+        sessionId: sess.sessionId,
+        dateKey: sess.dateKey,
+        dateDisplay: formatThaiDateFromDateKey(sess.dateKey),
+        employeeName: emp.employeeName,
+        clockInTime: formatTimeFromIso(sess.startIso),
+        clockOutTime: sess.endIso ? formatTimeFromIso(sess.endIso) : '—',
+        status,
+        statusLabel,
+        role: sess.role || 'พนักงาน',
+        hours: sess.hours,
+        sortMs,
+      });
+    });
+  });
+
+  return rows.sort((a, b) => {
+    if (a.status === 'active' && b.status !== 'active') return -1;
+    if (b.status === 'active' && a.status !== 'active') return 1;
+    return b.sortMs - a.sortMs;
+  });
+}
+
+export interface WeeklySalaryCalcBucket {
+  bucketKey: string;
+  weekKey: string;
+  startKey: string;
+  endKey: string;
+  thaiDateRange: string;
+  employeeName: string;
+  primaryRole: string;
+  hours: number;
+  baseSalary: number;
+}
+
+export function buildWeeklySalaryBuckets(
+  attendanceLogs: AttendanceLog[],
+  users: StaffUser[],
+  startDate: string,
+  endDate: string,
+  nowMs: number = Date.now()
+): WeeklySalaryCalcBucket[] {
+  const summaries = buildAttendanceWorkSummaries(
+    attendanceLogs,
+    users,
+    startDate,
+    endDate,
+    nowMs
+  );
+
+  interface Accumulator {
+    week: SunSatWeekBounds;
+    employeeName: string;
+    primaryRole: string;
+    totalHours: number;
+    hoursByRole: Record<string, number>;
+  }
+
+  const buckets = new Map<string, Accumulator>();
+
+  summaries.forEach((emp) => {
+    emp.sessions.forEach((sess) => {
+      if (!isJobPayrollRole(sess.role) || sess.hours <= 0) return;
+      const week = getSunSatWeekBounds(sess.dateKey);
+      const empKey = emp.employeeName.trim().toLowerCase();
+      const bucketKey = `${week.weekKey}__${empKey}`;
+
+      const existing = buckets.get(bucketKey);
+      if (!existing) {
+        buckets.set(bucketKey, {
+          week,
+          employeeName: emp.employeeName,
+          primaryRole: sess.role,
+          totalHours: sess.hours,
+          hoursByRole: { [sess.role]: sess.hours },
+        });
+      } else {
+        existing.totalHours = Math.round((existing.totalHours + sess.hours) * 100) / 100;
+        existing.hoursByRole[sess.role] =
+          Math.round(((existing.hoursByRole[sess.role] || 0) + sess.hours) * 100) / 100;
+      }
+    });
+  });
+
+  const results: WeeklySalaryCalcBucket[] = [];
+  buckets.forEach((acc, bucketKey) => {
+    let totalBase = 0;
+    Object.entries(acc.hoursByRole).forEach(([role, hrs]) => {
+      if (isJobPayrollRole(role) && hrs > 0) {
+        totalBase += calculateWeeklyBaseSalary(role, hrs);
+      }
+    });
+
+    results.push({
+      bucketKey,
+      weekKey: acc.week.weekKey,
+      startKey: acc.week.startKey,
+      endKey: acc.week.endKey,
+      thaiDateRange: acc.week.thaiRangeLabel,
+      employeeName: acc.employeeName,
+      primaryRole: acc.primaryRole,
+      hours: acc.totalHours,
+      baseSalary: totalBase,
+    });
+  });
+
+  return results.sort((a, b) => b.startKey.localeCompare(a.startKey));
+}
+
+export function matchSalaryRecordToWeeklyBucket(
+  rec: SalaryRecord,
+  bucket: WeeklySalaryCalcBucket
+): boolean {
+  const recName = normalizeStaffDisplayName(rec.employeeName).toLowerCase();
+  const bName = normalizeStaffDisplayName(bucket.employeeName).toLowerCase();
+  if (recName !== bName) return false;
+  return String(rec.date || '').trim() === bucket.thaiDateRange;
+}

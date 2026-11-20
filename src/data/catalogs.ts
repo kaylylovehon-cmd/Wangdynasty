@@ -1,0 +1,1203 @@
+import type {
+  MemberTierDef,
+  MenuItem,
+  StaffUser,
+  StockItem,
+  StockLogItem,
+  StoreDef,
+  TropicalSetMenu,
+} from '../types';
+
+export const STORAGE_KEY = 'wangdynasty_mgmt_v4';
+
+export interface JobRoleConfig {
+  id: string;
+  name: string;
+  type: 'proportional_cap' | 'hourly';
+  baseSalary?: number;
+  requiredHours?: number;
+  maxSalary?: number;
+  hourlyRate?: number;
+  ruleLabel: string;
+}
+
+export const EMPLOYEE_JOB_ROLES: JobRoleConfig[] = [
+  {
+    id: 'bodyguard',
+    name: 'บอดี้การ์ด',
+    type: 'proportional_cap',
+    baseSalary: 50000,
+    requiredHours: 4,
+    maxSalary: 150000,
+    ruleLabel: 'ฐาน 50,000 / 4 ชม. (สูงสุด 150,000)',
+  },
+  {
+    id: 'restaurant',
+    name: 'ร้านอาหาร',
+    type: 'proportional_cap',
+    baseSalary: 30000,
+    requiredHours: 4,
+    maxSalary: 90000,
+    ruleLabel: 'ฐาน 30,000 / 4 ชม. (สูงสุด 90,000)',
+  },
+  {
+    id: 'ls_garage',
+    name: 'อู่ LS',
+    type: 'hourly',
+    hourlyRate: 2000,
+    ruleLabel: 'ชั่วโมงทำงาน 2,000 / ชม.',
+  },
+  {
+    id: 'singer',
+    name: 'นักร้อง',
+    type: 'proportional_cap',
+    baseSalary: 50000,
+    requiredHours: 4,
+    maxSalary: 150000,
+    ruleLabel: 'ฐาน 50,000 / 4 ชม. (สูงสุด 150,000)',
+  },
+];
+
+export const PRESET_STAFF_DIRECTORY: Omit<StaffUser, 'id'>[] = [
+  {
+    name: 'Alan Hawkins pinpolar',
+    role: 'ร้านอาหาร',
+    pin: '2323',
+    accessType: 'pnl_store',
+    allowedStore: 'momo',
+    accessLabel: 'ดูงบกำไรขาดทุน MoMo',
+  },
+  { name: 'Alessandra Montoy', role: 'ร้านอาหาร' },
+  { name: 'Anchen De Morcerf', role: 'ร้านอาหาร' },
+  { name: 'Apollow Genozide', role: 'ร้านอาหาร' },
+  { name: 'August Reed', role: 'ร้านอาหาร' },
+  { name: 'Austin henderson', role: 'ร้านอาหาร' },
+  {
+    name: 'Bram Wang',
+    role: 'Admin',
+    pin: '2323',
+    accessType: 'full_admin',
+    accessLabel: 'เทียบเท่าแอดมิน (ทุกระบบ)',
+  },
+  {
+    name: 'Breeze OceanSpring',
+    role: 'ร้านอาหาร',
+    pin: '2323',
+    accessType: 'pnl_store',
+    allowedStore: 'wigwam',
+    accessLabel: 'ดูงบกำไรขาดทุน WigWam',
+  },
+  { name: 'Carlo De Franco', role: 'ร้านอาหาร' },
+  { name: 'Casper Prescott', role: 'ร้านอาหาร' },
+  { name: 'Cherryn Wyndermoor', role: 'ร้านอาหาร' },
+  { name: 'Clare Lucie', role: 'ร้านอาหาร' },
+  { name: 'Dwight Nolan', role: 'ร้านอาหาร' },
+  { name: 'Francesco Ross', role: 'ร้านอาหาร' },
+  { name: 'Frederick Cherman', role: 'ร้านอาหาร' },
+  {
+    name: 'Garret Wallenka',
+    role: 'ร้านอาหาร',
+    pin: '2323',
+    accessType: 'pnl_store',
+    allowedStore: 'triad',
+    accessLabel: 'ดูงบกำไรขาดทุน Triad',
+  },
+  { name: 'Giselle Ho', role: 'ร้านอาหาร' },
+  { name: 'Hughie Lunaris', role: 'ร้านอาหาร' },
+  {
+    name: 'Jacky Wang',
+    role: 'Admin',
+    pin: '2323',
+    accessType: 'full_admin',
+    accessLabel: 'เทียบเท่าแอดมิน (ทุกระบบ)',
+  },
+  { name: 'Jacob Hawkins', role: 'ร้านอาหาร' },
+  { name: 'Joel Prince Castano', role: 'ร้านอาหาร' },
+  {
+    name: 'Kato Hoshi',
+    role: 'ร้านอาหาร',
+    pin: '2323',
+    accessType: 'pnl_store',
+    allowedStore: 'bean_machine',
+    accessLabel: 'ดูงบกำไรขาดทุน Bean Machine',
+  },
+  { name: 'Ken Burton', role: 'ร้านอาหาร' },
+  {
+    name: 'Kenzo Wang',
+    role: 'Admin',
+    pin: '2323',
+    accessType: 'full_admin',
+    accessLabel: 'เทียบเท่าแอดมิน (ทุกระบบ)',
+  },
+  { name: 'Kieran Collins', role: 'ร้านอาหาร' },
+  { name: 'Kusunoki Karen', role: 'ร้านอาหาร' },
+  { name: 'Lionel Hawkins', role: 'ร้านอาหาร' },
+  { name: 'Luna Quior', role: 'ร้านอาหาร' },
+  { name: 'Matthew Westwood', role: 'ร้านอาหาร' },
+  {
+    name: 'Meannarin Wang',
+    role: 'ร้านอาหาร',
+    pin: '2323',
+    accessType: 'pnl_store',
+    allowedStore: 'bean_machine',
+    accessLabel: 'ดูงบกำไรขาดทุน Bean Machine',
+  },
+  {
+    name: 'Mingming Wang',
+    role: 'ร้านอาหาร',
+    pin: '2323',
+    accessType: 'pnl_store',
+    allowedStore: 'wigwam',
+    accessLabel: 'ดูงบกำไรขาดทุน WigWam',
+  },
+  { name: 'Mingrou Zhao', role: 'ร้านอาหาร' },
+  { name: 'Morgan Wideland', role: 'ร้านอาหาร' },
+  { name: 'Mui Soramori', role: 'ร้านอาหาร' },
+  { name: 'Natee Benford', role: 'ร้านอาหาร' },
+  { name: 'PaoPei Wang', role: 'ร้านอาหาร' },
+  { name: 'Phineas Hammerington', role: 'ร้านอาหาร' },
+  { name: 'Raito Karen', role: 'ร้านอาหาร' },
+  { name: 'Ravik Dorne', role: 'ร้านอาหาร' },
+  { name: 'Rika Karen', role: 'ร้านอาหาร' },
+  { name: 'Rinka Kurenai', role: 'ร้านอาหาร' },
+  { name: 'Ryo Karen phatmala', role: 'ร้านอาหาร' },
+  { name: 'Ryujin Patrick Karen', role: 'ร้านอาหาร' },
+  { name: 'Sanite Gabriella', role: 'ร้านอาหาร' },
+  { name: 'Shalnark Morow', role: 'ร้านอาหาร' },
+  { name: 'Sierra Henderson', role: 'ร้านอาหาร' },
+  { name: 'Sofia rocketsime', role: 'ร้านอาหาร' },
+  { name: 'Sylvia Henderson', role: 'ร้านอาหาร' },
+  { name: 'Teeraphat Boonruang', role: 'ร้านอาหาร' },
+  { name: 'Varrick dxtsosadth', role: 'ร้านอาหาร' },
+  { name: 'Victor', role: 'ร้านอาหาร' },
+];
+
+export function getJobRoleConfig(roleNameOrId: string): JobRoleConfig {
+  const val = String(roleNameOrId || '').trim();
+  return EMPLOYEE_JOB_ROLES.find((r) => r.name === val || r.id === val) || EMPLOYEE_JOB_ROLES[0];
+}
+
+export function calculateWeeklyBaseSalary(roleNameOrId: string, hoursWorked: number): number {
+  const roleCfg = getJobRoleConfig(roleNameOrId);
+  const hrs = Math.max(0, Number(hoursWorked) || 0);
+  if (roleCfg.type === 'hourly') {
+    return Math.round(hrs * (roleCfg.hourlyRate ?? 2000));
+  }
+  const req = roleCfg.requiredHours ?? 4;
+  const base = roleCfg.baseSalary ?? 50000;
+  const max = roleCfg.maxSalary ?? 150000;
+  const proportional = (hrs / req) * base;
+  return Math.round(Math.min(max, proportional));
+}
+
+export const STOCK_STORES: StoreDef[] = [
+  {
+    id: 'tropical_heights',
+    name: 'Tropical Heights',
+    icon: '🌴',
+    logo: 'https://i.postimg.cc/1RLYp1V2/1.png',
+    desc: 'ร้านอาหาร & บาร์เขตร้อน',
+    vatExempt: false,
+  },
+  {
+    id: 'tiki_bar',
+    name: 'Tiki Bar',
+    icon: '🍹',
+    logo: 'https://i.postimg.cc/HWfPQ18f/2.png',
+    desc: 'ค็อกเทล & บาร์ริมหาด',
+    vatExempt: false,
+  },
+  {
+    id: 'ls_customs',
+    name: 'LS Customs',
+    icon: '🔧',
+    logo: 'https://i.postimg.cc/tRLmhGVb/3.png',
+    desc: 'อู่ซ่อมรถและแต่งรถ (ยกเว้น Vat 5% ทุกชิ้น)',
+    vatExempt: true,
+  },
+  {
+    id: 'triad',
+    name: 'Triad',
+    icon: '🐉',
+    logo: 'https://i.postimg.cc/NGWP1vrs/5.png',
+    desc: 'ภัตตาคารอาหารจีน & เหล้าชั้นเลิศ',
+    vatExempt: false,
+  },
+  {
+    id: 'momo',
+    name: 'MoMo',
+    icon: '🥞',
+    logo: 'https://i.postimg.cc/zD9PnYRJ/4.png',
+    desc: 'คาเฟ่เบเกอรี่ & อาหารเช้า',
+    vatExempt: false,
+  },
+  {
+    id: 'wigwam',
+    name: 'WigWam',
+    icon: '🍔',
+    logo: 'https://i.postimg.cc/3rPbgQDJ/6.png',
+    desc: 'เบอร์เกอร์ ไก่ทอด & เครื่องดื่มโซดา',
+    vatExempt: false,
+  },
+  {
+    id: 'bean_machine',
+    name: 'Bean Machine',
+    icon: '☕',
+    logo: 'https://i.postimg.cc/FF2njXJK/7.png',
+    desc: 'ร้านกาแฟ เบเกอรี่ & ชาผลไม้',
+    vatExempt: false,
+  },
+  {
+    id: 'wang_cafe',
+    name: 'Wang Cafe',
+    icon: '🏮',
+    logo: 'https://i.postimg.cc/MZhryJfC/image.png',
+    desc: 'คาเฟ่ซิกเนเจอร์ Wangdynasty',
+    vatExempt: false,
+  },
+];
+
+export const STOCK_CATALOG: StockItem[] = [
+  { id: 'fresh_meat_pack', name: 'Fresh Meat Pack', price: 200, category: 'เนื้อสัตว์', icon: '🥩' },
+  { id: 'fish_meat', name: 'Fish Meat', price: 180, category: 'เนื้อสัตว์', icon: '🐟' },
+  { id: 'beetroot', name: 'Beetroot', price: 60, category: 'ผัก', icon: '🍠' },
+  { id: 'cabbage', name: 'Cabbage', price: 60, category: 'ผัก', icon: '🥬' },
+  { id: 'carrot', name: 'Carrot', price: 60, category: 'ผัก', icon: '🥕' },
+  { id: 'corn', name: 'Corn', price: 60, category: 'ผัก', icon: '🌽' },
+  { id: 'cucumber', name: 'Cucumber', price: 60, category: 'ผัก', icon: '🥒' },
+  { id: 'garlic', name: 'Garlic', price: 60, category: 'ผัก', icon: '🧄' },
+  { id: 'onion', name: 'Onion', price: 60, category: 'ผัก', icon: '🧅' },
+  { id: 'pumkin', name: 'Pumkin', price: 60, category: 'ผัก', icon: '🎃' },
+  { id: 'radish', name: 'Radish', price: 60, category: 'ผัก', icon: '🌱' },
+  { id: 'tomato', name: 'Tomato', price: 60, category: 'ผัก', icon: '🍅' },
+  { id: 'watermelon', name: 'Watermelon', price: 60, category: 'ผัก', icon: '🍉' },
+  { id: 'wheat', name: 'Wheat', price: 60, category: 'ผัก', icon: '🌾' },
+  { id: 'potato', name: 'Potato', price: 60, category: 'ผัก', icon: '🥔' },
+  { id: 'bordeaux_blend', name: 'BORDEAUX BLEND', price: 260, category: 'ไวน์', icon: '🍷' },
+  { id: 'rhone_blend', name: 'RHONE BLEND', price: 260, category: 'ไวน์', icon: '🍷' },
+  { id: 'sparkling_blend', name: 'SPARKLING BLEND', price: 260, category: 'ไวน์', icon: '🥂' },
+  { id: 'white_blend', name: 'WHITE BLEND', price: 260, category: 'ไวน์', icon: '🍾' },
+  { id: 'cabernet_sauvignon', name: 'CABERNET SAUVIGNON', price: 160, category: 'ไวน์', icon: '🍷' },
+  { id: 'garnacha', name: 'GARNACHA', price: 160, category: 'ไวน์', icon: '🍷' },
+  { id: 'merlot', name: 'MERLOT', price: 160, category: 'ไวน์', icon: '🍷' },
+  { id: 'pinot_noir', name: 'PINOT NOIR', price: 160, category: 'ไวน์', icon: '🍷' },
+  { id: 'syrah', name: 'SYRAH', price: 160, category: 'ไวน์', icon: '🍷' },
+  { id: 'chardonnay', name: 'CHARDONNAY', price: 160, category: 'ไวน์', icon: '🥂' },
+  { id: 'sauvignon', name: 'SAUVIGNON', price: 160, category: 'ไวน์', icon: '🍾' },
+];
+
+export const LS_CUSTOMS_CATALOG: StockItem[] = [
+  { id: 'ls_air_filter', name: 'Air Filter', price: 600, category: 'อะไหล่ซ่อมบำรุง', icon: '🌀' },
+  { id: 'ls_engine_oil', name: 'Engine Oil', price: 400, category: 'อะไหล่ซ่อมบำรุง', icon: '🛢️' },
+  { id: 'ls_spark_plug', name: 'Spark Plug', price: 200, category: 'อะไหล่ซ่อมบำรุง', icon: '⚡' },
+  { id: 'ls_brakepad', name: 'Brakepad Replacement', price: 600, category: 'อะไหล่ซ่อมบำรุง', icon: '🛑' },
+  { id: 'ls_clutch', name: 'Clutch Replacement', price: 600, category: 'อะไหล่ซ่อมบำรุง', icon: '⚙️' },
+  { id: 'ls_suspension_parts', name: 'Suspension Parts', price: 600, category: 'อะไหล่ซ่อมบำรุง', icon: '🔩' },
+  { id: 'ls_tyre_rep', name: 'Tyre Replacement', price: 400, category: 'อะไหล่ซ่อมบำรุง', icon: '🛞' },
+  { id: 'ls_repair_kit', name: 'Repair Kit', price: 400, category: 'อะไหล่ซ่อมบำรุง', icon: '🧰' },
+  { id: 'ls_cleaning_kit', name: 'Cleaning Kit', price: 400, category: 'อะไหล่ซ่อมบำรุง', icon: '🧽' },
+  { id: 'ls_cosmetic', name: 'Cosmetic Parts', price: 600, category: 'ชุดแต่ง & ล้อ', icon: '✨' },
+  { id: 'ls_extras', name: 'Extras Kit', price: 800, category: 'ชุดแต่ง & ล้อ', icon: '🎁' },
+  { id: 'ls_lighting', name: 'Lighting Controller', price: 800, category: 'ชุดแต่ง & ล้อ', icon: '💡' },
+  { id: 'ls_respray', name: 'Respray Kit', price: 400, category: 'ชุดแต่ง & ล้อ', icon: '🎨' },
+  { id: 'ls_stancer', name: 'Stancer Kit', price: 1200, category: 'ชุดแต่ง & ล้อ', icon: '📐' },
+  { id: 'ls_tyre_smoke', name: 'Tyre Smoke Kit', price: 400, category: 'ชุดแต่ง & ล้อ', icon: '💨' },
+  { id: 'ls_wheels', name: 'Vehicle Wheels Set', price: 600, category: 'ชุดแต่ง & ล้อ', icon: '⭕' },
+  { id: 'ls_offroad_tyres', name: 'Offroad Tyres', price: 400, category: 'ชุดแต่ง & ล้อ', icon: '🛞' },
+  { id: 'ls_semi_slick', name: 'Semi Slick Tyres', price: 400, category: 'ชุดแต่ง & ล้อ', icon: '🛞' },
+  { id: 'ls_slick_tyres', name: 'Slick Tyres', price: 400, category: 'ชุดแต่ง & ล้อ', icon: '🏎️' },
+  { id: 'ls_ev_battery', name: 'EV Battery', price: 600, category: 'ระบบ EV', icon: '🔋' },
+  { id: 'ls_ev_coolant', name: 'EV Coolant', price: 600, category: 'ระบบ EV', icon: '❄️' },
+  { id: 'ls_ev_motor', name: 'EV Motor', price: 600, category: 'ระบบ EV', icon: '🔌' },
+  { id: 'ls_eng_0', name: 'Engine — Stock Plus Lv.0', price: 5000, category: 'อัปเกรดสมรรถนะ', icon: '🔧' },
+  { id: 'ls_eng_1', name: 'Engine — Street Lv.1', price: 10000, category: 'อัปเกรดสมรรถนะ', icon: '🔧' },
+  { id: 'ls_eng_2', name: 'Engine — Sport Lv.2', price: 15000, category: 'อัปเกรดสมรรถนะ', icon: '🔥' },
+  { id: 'ls_eng_3', name: 'Engine — Race Lv.3', price: 20000, category: 'อัปเกรดสมรรถนะ', icon: '🚀' },
+  { id: 'ls_brk_1', name: 'Brake — Street Lv.1', price: 10000, category: 'อัปเกรดสมรรถนะ', icon: '🛑' },
+  { id: 'ls_brk_2', name: 'Brake — Race Lv.2', price: 20000, category: 'อัปเกรดสมรรถนะ', icon: '🛑' },
+  { id: 'ls_sus_1', name: 'Suspension — Lowered Lv.1', price: 10000, category: 'อัปเกรดสมรรถนะ', icon: '⬇️' },
+  { id: 'ls_sus_2', name: 'Suspension — Street Lv.2', price: 15000, category: 'อัปเกรดสมรรถนะ', icon: '⬇️' },
+  { id: 'ls_sus_3', name: 'Suspension — Sport Lv.3', price: 20000, category: 'อัปเกรดสมรรถนะ', icon: '⬇️' },
+  { id: 'ls_trn_1', name: 'Transmission — Street Lv.1', price: 10000, category: 'อัปเกรดสมรรถนะ', icon: '⚙️' },
+  { id: 'ls_trn_2', name: 'Transmission — Race Lv.2', price: 20000, category: 'อัปเกรดสมรรถนะ', icon: '⚙️' },
+  { id: 'ls_turbo', name: 'Turbo', price: 20000, category: 'อัปเกรดสมรรถนะ', icon: '🌪️' },
+  { id: 'ls_arm_20', name: 'Armor — 20%', price: 5000, category: 'เกราะป้องกัน', icon: '🛡️' },
+  { id: 'ls_arm_40', name: 'Armor — 40%', price: 10000, category: 'เกราะป้องกัน', icon: '🛡️' },
+  { id: 'ls_arm_60', name: 'Armor — 60%', price: 15000, category: 'เกราะป้องกัน', icon: '🛡️' },
+  { id: 'ls_arm_100', name: 'Armor — 100%', price: 20000, category: 'เกราะป้องกัน', icon: '🛡️' },
+];
+
+export const STORE_MENUS: Record<string, MenuItem[]> = {
+  tropical_heights: [
+    { id: 'th_tataki', name: 'First Class Tataki', type: 'food', image: 'https://i.postimg.cc/90M8ydrC/12.png', recipe: { fresh_meat_pack: 2, cabbage: 1, potato: 1 } },
+    { id: 'th_steak', name: 'Tropical Smoked Steak', type: 'food', image: 'https://i.postimg.cc/2yb0YQ6K/2.png', recipe: { fresh_meat_pack: 2, garlic: 1, onion: 1 } },
+    { id: 'th_lobster', name: 'Golden Lobster Tail', type: 'food', image: 'https://i.postimg.cc/hPc8Sbmy/Moon-Heights-Set-3-500-LSD-(3)-Photoroom.png', recipe: { fresh_meat_pack: 2, cabbage: 1, potato: 1 } },
+    { id: 'th_crayfish', name: 'Golden Crayfish', type: 'food', image: 'https://i.postimg.cc/W1scXHdm/Moon-Heights-Set-3-500-LSD-(2)-Photoroom.png', recipe: { fresh_meat_pack: 2, garlic: 1, onion: 1 } },
+    { id: 'th_oysters', name: 'Oysters Rockefeller', type: 'food', image: 'https://i.postimg.cc/8k7GcxrD/3.png', recipe: { fresh_meat_pack: 1, cabbage: 1, potato: 1 } },
+    { id: 'th_calamari', name: 'Calamari', type: 'food', image: 'https://i.postimg.cc/yY9zX9PX/4.png', recipe: { fresh_meat_pack: 1, garlic: 1, onion: 1 } },
+    { id: 'th_scallops', name: 'Bacon wrapped scallops', type: 'food', image: 'https://i.postimg.cc/Ls4KpWMN/5.png', recipe: { fresh_meat_pack: 1, garlic: 1, potato: 1 } },
+    { id: 'th_golden_hour', name: 'Golden Hour Tropics', type: 'drink', image: 'https://i.postimg.cc/FzmSHNYP/23-Photoroom.png', recipe: { cucumber: 1, beetroot: 1, carrot: 1, tomato: 1, wheat: 1, pumkin: 1, watermelon: 1, corn: 1 } },
+    { id: 'th_sunset_mojito', name: 'Sunset Mojito', type: 'drink', image: 'https://i.postimg.cc/FR1MfJzf/6.png', recipe: { cucumber: 1, beetroot: 1, carrot: 1, tomato: 1, wheat: 1, pumkin: 1, watermelon: 1, corn: 1 } },
+    { id: 'th_aurora', name: 'Tropical Aurora', type: 'drink', image: 'https://i.postimg.cc/mkHKjf7K/7.png', recipe: { cucumber: 1, beetroot: 1, carrot: 1, wheat: 1, radish: 1, pumkin: 1, watermelon: 1, corn: 1 } },
+    { id: 'th_blueberry', name: 'Blueberry Soda', type: 'drink', image: 'https://i.postimg.cc/J0Jp919F/24-Photoroom.png', recipe: { cucumber: 1, beetroot: 1, carrot: 1, wheat: 1, radish: 1, pumkin: 1, watermelon: 1, corn: 1 } },
+    { id: 'th_margarita', name: 'Classsic Margarita', type: 'drink', image: 'https://i.postimg.cc/bN1K2PyR/8.png', recipe: { cucumber: 1, carrot: 1, merlot: 1 } },
+    { id: 'th_whiskey', name: 'Whiskey on the Rocks', type: 'drink', image: 'https://i.postimg.cc/4xZj60nG/9.png', recipe: { cucumber: 1, beetroot: 1, carrot: 1, chardonnay: 1, garnacha: 1 } },
+    { id: 'th_blackout', name: 'BlackOut FinalShot', type: 'drink', image: 'https://i.postimg.cc/bJ8dqTrs/Moon-Heights-Set-3-500-LSD-Photoroom.png', recipe: { merlot: 1, chardonnay: 1, garnacha: 1 } },
+  ],
+  triad: [
+    { id: 'tr_noodle', name: 'หนี่ฮ่าวเหล่ากง - บะหมี่ฮ่องกง', type: 'food', image: 'https://i.postimg.cc/9FnVYV4S/3.png', recipe: { fresh_meat_pack: 2, cabbage: 1, potato: 1 } },
+    { id: 'tr_duck', name: 'หงส์ฟ้าเริงระบำ - เป็ดปักกิ่ง', type: 'food', image: 'https://i.postimg.cc/yYbByBgq/6.png', recipe: { fresh_meat_pack: 2, garlic: 1, onion: 1 } },
+    { id: 'tr_mantou', name: 'ขันทีขี่ม้า - หมั่วโถว', type: 'food', image: 'https://i.postimg.cc/SNvqfqX3/5.png', recipe: { fresh_meat_pack: 1, cabbage: 1, potato: 1 } },
+    { id: 'tr_xiaolongbao', name: 'หยาดสวรรค์ - เสี่ยวหลงเปา', type: 'food', image: 'https://i.postimg.cc/PrRhQhLg/4.png', recipe: { fresh_meat_pack: 1, garlic: 1, onion: 1 } },
+    { id: 'tr_herbal', name: 'กงกงซื่อ - จับเลี้ยง', type: 'drink', image: 'https://i.postimg.cc/KYzJmScQ/18.png', recipe: { cucumber: 1, beetroot: 1, carrot: 1, radish: 1, wheat: 1, pumkin: 1, watermelon: 1, corn: 1 } },
+    { id: 'tr_oolong', name: 'อู่หลงปลงใจ - ชาอู่หลง', type: 'drink', image: 'https://i.postimg.cc/RVD9L965/7.png', recipe: { cucumber: 1, beetroot: 1, carrot: 1, tomato: 1, wheat: 1, pumkin: 1, watermelon: 1, corn: 1 } },
+    { id: 'tr_baijiu', name: 'ฮ่องเต้เซฮาย - เหล้าไป้จิ๋ว', type: 'drink', image: 'https://i.postimg.cc/DzWtfbB7/16.png', recipe: { cucumber: 1, carrot: 1, merlot: 1 } },
+    { id: 'tr_huangjiu', name: 'ฮองเฮาเขย่าบัลลังก์ - เหล้าหวงจิ๋ว', type: 'drink', image: 'https://i.postimg.cc/DzM4sRrd/17.png', recipe: { merlot: 1, chardonnay: 1, garnacha: 1 } },
+    { id: 'tr_shaoxing', name: 'กุ้ยเฟ่ยเริงร่า-เหล้าเซ้าซิ่ง', type: 'drink', image: 'https://i.postimg.cc/g2TNkzSY/pink-gold-transparent-100x100.png', recipe: { carrot: 1, chardonnay: 1, garnacha: 1 } },
+    { id: 'tr_suckling', name: 'หมูหัน - หมูหันจักรพรรดิทองคำ', type: 'food', image: 'https://i.postimg.cc/gJFN6VX4/30.png', recipe: { fresh_meat_pack: 2, cabbage: 1, potato: 1 } },
+    { id: 'tr_malatang', name: 'หมาล่าถัง - หมาล่าถังมังกรเพลิง', type: 'food', image: 'https://i.postimg.cc/9M5JqdRb/31.png', recipe: { fresh_meat_pack: 2, garlic: 1, onion: 1 } },
+    { id: 'tr_mungbean', name: 'ขนมถั่วเขียว - หยกมรกตตำหนักหลวง', type: 'food', image: 'https://i.postimg.cc/HxDB7wcw/26.png', recipe: { fresh_meat_pack: 1, cabbage: 1, potato: 1 } },
+    { id: 'tr_dimsum', name: 'ติ่มซำ - ติ่มซำตำหนักมังกร', type: 'food', image: 'https://i.postimg.cc/ZRtVy8BF/28.png', recipe: { fresh_meat_pack: 1, garlic: 1, onion: 1 } },
+    { id: 'tr_lotus', name: 'ขนมดอกบัว - บัวสวรรค์วังบุปผา', type: 'food', image: 'https://i.postimg.cc/vBF36rgt/29.png', recipe: { fresh_meat_pack: 1, cabbage: 1, potato: 1 } },
+    { id: 'tr_soymilk', name: 'น้ำเต้าหู้ - น้ำนมหยกขาว', type: 'drink', image: 'https://i.postimg.cc/MT2dj7MY/27.png', recipe: { cucumber: 1, beetroot: 1, carrot: 1, tomato: 1, wheat: 1, pumkin: 1, watermelon: 1, corn: 1 } },
+  ],
+  bean_machine: [
+    { id: 'bm_brownie', name: 'Fox Love Brownie', type: 'food', image: 'https://r2.fivemanage.com/gCxGUSxrWXV8umU1JSKYC/8.png', recipe: { fresh_meat_pack: 1, onion: 1, cabbage: 1 } },
+    { id: 'bm_cheesecake', name: 'Little Fox CheeseCake', type: 'food', image: 'https://r2.fivemanage.com/gCxGUSxrWXV8umU1JSKYC/5.png', recipe: { fresh_meat_pack: 1, onion: 1, cabbage: 1 } },
+    { id: 'bm_croffle', name: 'Fox Tail Croffle', type: 'food', image: 'https://r2.fivemanage.com/gCxGUSxrWXV8umU1JSKYC/2.png', recipe: { fresh_meat_pack: 1, garlic: 1, potato: 1 } },
+    { id: 'bm_croissant', name: 'Ham Cheese Croissant', type: 'food', image: 'https://r2.fivemanage.com/gCxGUSxrWXV8umU1JSKYC/HamCheeseCroissant.png', recipe: { fresh_meat_pack: 2, garlic: 1, potato: 1 } },
+    { id: 'bm_sandwich', name: 'Shirmp Roe Sandwich', type: 'food', image: 'https://r2.fivemanage.com/gCxGUSxrWXV8umU1JSKYC/ShirmpRoeSandwich.png', recipe: { fresh_meat_pack: 2, onion: 1, cabbage: 1 } },
+    { id: 'bm_timbiling', name: 'Strawberry Timbiling', type: 'food', image: 'https://r2.fivemanage.com/gCxGUSxrWXV8umU1JSKYC/StrawberryTimbiling.png', recipe: { fresh_meat_pack: 2, garlic: 1, potato: 1 } },
+    { id: 'bm_peachtea', name: 'Sunset Peach Tea', type: 'drink', image: 'https://r2.fivemanage.com/gCxGUSxrWXV8umU1JSKYC/4.png', recipe: { cucumber: 1, beetroot: 1, carrot: 1, tomato: 1, wheat: 1, pumkin: 1, watermelon: 1, corn: 1 } },
+    { id: 'bm_bluesoda', name: 'Ocean Blue Soda', type: 'drink', image: 'https://r2.fivemanage.com/gCxGUSxrWXV8umU1JSKYC/7.png', recipe: { cucumber: 1, beetroot: 1, carrot: 1, tomato: 1, wheat: 1, pumkin: 1, watermelon: 1, corn: 1 } },
+  ],
+  momo: [
+    { id: 'mm_cornpie', name: 'Breakfast CornPie', type: 'food', image: 'https://placehold.co/120x120/fef3c7/92400e?text=CornPie', recipe: { fresh_meat_pack: 1, cabbage: 1, garlic: 1, onion: 1 } },
+    { id: 'mm_english', name: 'Full English Breakfast', type: 'food', image: 'https://placehold.co/120x120/fee2e2/991b1b?text=Breakfast', recipe: { fresh_meat_pack: 1, tomato: 1, pumkin: 1, radish: 1 } },
+    { id: 'mm_pancake', name: 'MOMO pancake BUDDY', type: 'food', image: 'https://placehold.co/120x120/ffedd5/9a3412?text=Pancake', recipe: { fish_meat: 1, watermelon: 1, corn: 1, carrot: 1 } },
+    { id: 'mm_carameltea', name: 'MOMO’S MORNING caramel TEA', type: 'drink', image: 'https://placehold.co/120x120/fef9c3/854d0e?text=CaramelTea', recipe: { cucumber: 1, beetroot: 1, tomato: 1, wheat: 1, pumkin: 1 } },
+    { id: 'mm_sunrise', name: 'BRITISH SUNRISE', type: 'drink', image: 'https://placehold.co/120x120/fce7f3/9d174d?text=Sunrise', recipe: { cucumber: 1, beetroot: 1, radish: 1, wheat: 1, pumkin: 1 } },
+    { id: 'mm_wellington', name: 'MOMO Reindeer Wellington', type: 'food', image: 'https://placehold.co/120x120/e0e7ff/3730a3?text=Wellington', recipe: { fresh_meat_pack: 1, cabbage: 1, potato: 1, onion: 1 } },
+    { id: 'mm_benedict', name: 'MOMO Eggs Benedict', type: 'food', image: 'https://placehold.co/120x120/fef3c7/b45309?text=Benedict', recipe: { fresh_meat_pack: 1, tomato: 1, garlic: 1, radish: 1 } },
+    { id: 'mm_santapancake', name: 'MOMO SANTA pancake', type: 'food', image: 'https://placehold.co/120x120/fee2e2/b91c1c?text=SantaCake', recipe: { fish_meat: 1, watermelon: 1, corn: 1, carrot: 1 } },
+    { id: 'mm_mulledwine', name: 'MOMO SANTY Mulled Wine', type: 'drink', image: 'https://placehold.co/120x120/f3e8ff/6b21a8?text=MulledWine', recipe: { cucumber: 1, beetroot: 1, tomato: 1, wheat: 1, pumkin: 1, carrot: 1 } },
+  ],
+  wigwam: [
+    { id: 'ww_burger', name: 'Wigwam Classic Burger', type: 'food', image: 'https://i.postimg.cc/KjZWKcH7/wigwam-classic-burger.png', recipe: { fresh_meat_pack: 2, cabbage: 1, potato: 1 } },
+    { id: 'ww_wrap', name: 'Crispy Chicken Larb Wrap', type: 'food', image: 'https://i.postimg.cc/fTVK80m4/crispy-chicken-larb-wrap.png', recipe: { fresh_meat_pack: 2, garlic: 1, onion: 1 } },
+    { id: 'ww_chicken', name: 'Crispy Fried Chicken', type: 'food', image: 'https://i.postimg.cc/cH8wGPMJ/crispy-fried-chicken.png', recipe: { fresh_meat_pack: 1, garlic: 1, onion: 1 } },
+    { id: 'ww_fries', name: 'French Fries', type: 'food', image: 'https://i.postimg.cc/NMhLmFmH/french-fries.png', recipe: { fresh_meat_pack: 1, cabbage: 1, potato: 1 } },
+    { id: 'ww_nuggets', name: 'Chicken Nuggets', type: 'food', image: 'https://i.postimg.cc/bNFy1dfF/chicken-nuggets.png', recipe: { fresh_meat_pack: 1, cabbage: 1, potato: 1 } },
+    { id: 'ww_hotdog', name: 'HotDog', type: 'food', image: 'https://i.postimg.cc/MHJqtZ0B/Wig-Wam-Loaded-Sausage-Sandwich-Mascot.png', recipe: { fresh_meat_pack: 2, garlic: 1, onion: 1 } },
+    { id: 'ww_vanilla', name: 'Vanilla Cone', type: 'food', image: 'https://i.postimg.cc/hjjgJq3S/vanilla-cone.png', recipe: { fresh_meat_pack: 1, garlic: 1, onion: 1 } },
+    { id: 'ww_choco', name: 'Chocolate Cone', type: 'food', image: 'https://i.postimg.cc/63mKn1Dy/chocolate-cone.png', recipe: { fresh_meat_pack: 1, cabbage: 1, potato: 1 } },
+    { id: 'ww_bluesoda', name: 'Blue Ocean Soda', type: 'drink', image: 'https://i.postimg.cc/bv6ffBY3/blue-ocean-soda.png', recipe: { wheat: 1, beetroot: 1, radish: 1, watermelon: 1, cucumber: 1, carrot: 1, pumkin: 1, corn: 1 } },
+    { id: 'ww_strawsoda', name: 'Strawberry Soda', type: 'drink', image: 'https://i.postimg.cc/dQrN8fPc/strawberry-soda.png', recipe: { wheat: 1, beetroot: 1, radish: 1, watermelon: 1, cucumber: 1, carrot: 1, pumkin: 1, tomato: 1 } },
+    { id: 'ww_peachsoda', name: 'Peach Soda', type: 'drink', image: 'https://i.postimg.cc/W1FkkQxc/peach-soda.png', recipe: { corn: 1, beetroot: 1, radish: 1, watermelon: 1, cucumber: 1, carrot: 1, pumkin: 1, tomato: 1 } },
+  ],
+};
+
+export const TROPICAL_SET_MENUS: TropicalSetMenu[] = [
+  {
+    id: 'set_01',
+    code: 'SET 01',
+    name: 'Glow Heights Set',
+    price: 5000,
+    summary: '1 × First Class Tataki · 1 × Bacon wrapped scallops · 1 × Sunset Mojito · 1 × Classsic Margarita',
+    items: [
+      { name: 'First Class Tataki', qty: 1 },
+      { name: 'Bacon wrapped scallops', qty: 1 },
+      { name: 'Sunset Mojito', qty: 1 },
+      { name: 'Classsic Margarita', qty: 1 },
+    ],
+  },
+  {
+    id: 'set_02',
+    code: 'SET 02',
+    name: 'Moon Heights Set',
+    price: 10000,
+    summary: '1 × First Class Tataki · 1 × Tropical Smoked Steak · 1 × Oysters Rockefeller · 1 × Golden Hour Tropics · 2 × Classsic Margarita',
+    items: [
+      { name: 'First Class Tataki', qty: 1 },
+      { name: 'Tropical Smoked Steak', qty: 1 },
+      { name: 'Oysters Rockefeller', qty: 1 },
+      { name: 'Golden Hour Tropics', qty: 1 },
+      { name: 'Classsic Margarita', qty: 2 },
+    ],
+  },
+  {
+    id: 'set_03',
+    code: 'SET 03',
+    name: 'Prime Heights Set',
+    price: 15000,
+    summary: '2 × First Class Tataki · 2 × Tropical Smoked Steak · 1 × Calamari · 2 × Tropical Aurora · 2 × Whiskey on the Rocks',
+    items: [
+      { name: 'First Class Tataki', qty: 2 },
+      { name: 'Tropical Smoked Steak', qty: 2 },
+      { name: 'Calamari', qty: 1 },
+      { name: 'Tropical Aurora', qty: 2 },
+      { name: 'Whiskey on the Rocks', qty: 2 },
+    ],
+  },
+  {
+    id: 'set_04',
+    code: 'SET 04',
+    name: 'Golden Set',
+    price: 5000,
+    summary: '1 × Golden Lobster Tail · 1 × Golden Crayfish · 1 × Golden Hour Tropics · 1 × Blueberry Soda',
+    items: [
+      { name: 'Golden Lobster Tail', qty: 1 },
+      { name: 'Golden Crayfish', qty: 1 },
+      { name: 'Golden Hour Tropics', qty: 1 },
+      { name: 'Blueberry Soda', qty: 1 },
+    ],
+  },
+  {
+    id: 'set_05',
+    code: 'SET 05',
+    name: 'Alcoholic Golden Set',
+    price: 10000,
+    summary: '2 × Oysters Rockefeller · 2 × Calamari · 2 × Bacon wrapped scallops · 2 × Whiskey on the Rocks · 2 × BlackOut FinalShot',
+    items: [
+      { name: 'Oysters Rockefeller', qty: 2 },
+      { name: 'Calamari', qty: 2 },
+      { name: 'Bacon wrapped scallops', qty: 2 },
+      { name: 'Whiskey on the Rocks', qty: 2 },
+      { name: 'BlackOut FinalShot', qty: 2 },
+    ],
+  },
+  {
+    id: 'set_06',
+    code: 'SET 06',
+    name: 'Welcome Set (WANG MEMBER)',
+    price: 0,
+    isCustomWelcomeSet: true,
+    summary: 'เลือกอาหาร x 1 เครื่องดื่ม x 1',
+    items: [],
+  },
+];
+
+export const MEMBER_TIERS: MemberTierDef[] = [
+  {
+    id: 'VVIP',
+    label: 'VVIP MEMBER',
+    discount: 10,
+    badgeBg: 'bg-amber-600 text-white border-amber-400/70',
+    cardDarkBg: 'bg-[#2a1c10] border-amber-500/60',
+    avatarDarkBg: 'bg-amber-600/35 border-amber-400/60 text-amber-100',
+    nameBg: 'bg-amber-600 text-white border border-amber-400/60',
+    subTextDark: 'text-amber-200/80',
+    pickerCardBg: 'bg-amber-100 border-amber-300 hover:border-amber-500 hover:bg-amber-200/80 text-amber-950',
+    pickerSubText: 'text-amber-900/75',
+  },
+  {
+    id: 'SILVER',
+    label: 'SILVER MEMBER',
+    discount: 15,
+    badgeBg: 'bg-slate-300 text-slate-900 border-slate-100',
+    cardDarkBg: 'bg-[#1e2631] border-slate-400/60',
+    avatarDarkBg: 'bg-slate-400/30 border-slate-300/60 text-slate-100',
+    nameBg: 'bg-slate-200 text-slate-900 border border-slate-300',
+    subTextDark: 'text-slate-300/85',
+    pickerCardBg: 'bg-slate-200 border-slate-300 hover:border-slate-500 hover:bg-slate-300/80 text-slate-900',
+    pickerSubText: 'text-slate-600',
+  },
+  {
+    id: 'GOLD',
+    label: 'GOLD MEMBER',
+    discount: 20,
+    badgeBg: 'bg-yellow-400 text-slate-950 border-yellow-200',
+    cardDarkBg: 'bg-[#2b2209] border-yellow-400/70',
+    avatarDarkBg: 'bg-yellow-400/30 border-yellow-300/70 text-yellow-100',
+    nameBg: 'bg-yellow-400 text-slate-950 border border-yellow-300',
+    subTextDark: 'text-yellow-200/85',
+    pickerCardBg: 'bg-yellow-100 border-yellow-400 hover:border-yellow-600 hover:bg-yellow-200/90 text-yellow-950',
+    pickerSubText: 'text-yellow-900/75',
+  },
+  {
+    id: 'RED',
+    label: 'RED MEMBER',
+    discount: 25,
+    badgeBg: 'bg-rose-600 text-white border-rose-400/70',
+    cardDarkBg: 'bg-[#2e0f19] border-rose-500/70',
+    avatarDarkBg: 'bg-rose-500/35 border-rose-400/70 text-rose-100',
+    nameBg: 'bg-rose-600 text-white border border-rose-400/70',
+    subTextDark: 'text-rose-200/85',
+    pickerCardBg: 'bg-rose-100 border-rose-300 hover:border-rose-500 hover:bg-rose-200/80 text-rose-950',
+    pickerSubText: 'text-rose-800/80',
+  },
+  {
+    id: 'BLACK',
+    label: 'BLACK MEMBER',
+    discount: 30,
+    badgeBg: 'bg-neutral-950 text-white border-neutral-500',
+    cardDarkBg: 'bg-[#09090b] border-neutral-500/75',
+    avatarDarkBg: 'bg-neutral-800 border-neutral-500/70 text-white',
+    nameBg: 'bg-neutral-950 text-white border border-neutral-500',
+    subTextDark: 'text-neutral-300',
+    pickerCardBg: 'bg-neutral-900 border-neutral-700 hover:border-neutral-400 hover:bg-neutral-800 text-white',
+    pickerSubText: 'text-neutral-300',
+  },
+];
+
+export function getStoreObj(storeId: string): StoreDef {
+  return STOCK_STORES.find((s) => s.id === storeId) || STOCK_STORES[0];
+}
+
+export function getActiveStockCatalog(storeId: string): StockItem[] {
+  return storeId === 'ls_customs' ? LS_CUSTOMS_CATALOG : STOCK_CATALOG;
+}
+
+export function getMergedStockCatalog(
+  storeId: string,
+  customStockItems: StockItem[] = []
+): StockItem[] {
+  const base = getActiveStockCatalog(storeId);
+  const filteredCustom = customStockItems
+    .filter(
+      (it) =>
+        it.storeId === storeId ||
+        (storeId !== 'ls_customs' && it.storeId === 'restaurant_all')
+    )
+    .map((it) => ({ ...it, isCustom: true }));
+
+  const mergedMap = new Map<string, StockItem>();
+  base.forEach((it) => mergedMap.set(it.id, it));
+  filteredCustom.forEach((it) => mergedMap.set(it.id, it));
+  return Array.from(mergedMap.values());
+}
+
+export function getMergedStoreMenus(
+  storeId: string,
+  customMenus: MenuItem[] = [],
+  menuPriceOverrides: Record<string, number> = {}
+): MenuItem[] {
+  const base = STORE_MENUS[storeId] || [];
+  const storeCustom = customMenus
+    .filter((m) => m.storeId === storeId)
+    .map((m) => ({ ...m, isCustom: true }));
+
+  const mergedMap = new Map<string, MenuItem>();
+  base.forEach((m) => mergedMap.set(m.id, { ...m }));
+  storeCustom.forEach((m) => {
+    const existing = mergedMap.get(m.id);
+    mergedMap.set(m.id, existing ? { ...existing, ...m, isCustom: true } : m);
+  });
+
+  return Array.from(mergedMap.values()).map((m) => {
+    const overridePrice = menuPriceOverrides[m.id];
+    const effectivePrice =
+      overridePrice !== undefined ? Number(overridePrice) : Number(m.price || 0);
+    return {
+      ...m,
+      price: Math.max(0, effectivePrice),
+    };
+  });
+}
+
+export function getMergedStoreSetMenus(
+  storeId: string,
+  customSetMenus: TropicalSetMenu[] = [],
+  menuPriceOverrides: Record<string, number> = {}
+): TropicalSetMenu[] {
+  const base = storeId === 'tropical_heights' ? TROPICAL_SET_MENUS : [];
+  const storeCustom = customSetMenus
+    .filter((s) => s.storeId === storeId)
+    .map((s) => ({ ...s, isCustom: true }));
+
+  const mergedMap = new Map<string, TropicalSetMenu>();
+  base.forEach((s) => mergedMap.set(s.id, { ...s }));
+  storeCustom.forEach((s) => {
+    const existing = mergedMap.get(s.id);
+    mergedMap.set(s.id, existing ? { ...existing, ...s, isCustom: true } : s);
+  });
+
+  return Array.from(mergedMap.values()).map((s) => {
+    const overridePrice = menuPriceOverrides[s.id];
+    return {
+      ...s,
+      price:
+        overridePrice !== undefined
+          ? Math.max(0, Number(overridePrice))
+          : Number(s.price || 0),
+    };
+  });
+}
+
+export function getMemberDaysRemaining(expiresAtIso: string): number {
+  const exp = new Date(expiresAtIso).getTime();
+  const now = Date.now();
+  return Math.ceil((exp - now) / (1000 * 60 * 60 * 24));
+}
+
+export function formatThaiDateShort(isoStr: string): string {
+  try {
+    return new Date(isoStr).toLocaleDateString('th-TH', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    });
+  } catch {
+    return '-';
+  }
+}
+
+export function calculateStockTaxSummary(
+  subtotal: number,
+  vatExempt: boolean
+): { subtotal: number; vatAmount: number; grandTotal: number } {
+  const safeSubtotal = Math.max(0, Math.round(Number(subtotal || 0)));
+  const vatAmount = vatExempt ? 0 : Math.round(safeSubtotal * 0.05);
+  return {
+    subtotal: safeSubtotal,
+    vatAmount,
+    grandTotal: safeSubtotal + vatAmount,
+  };
+}
+
+function drawRoundedRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+): void {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.lineTo(x + w - radius, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+  ctx.lineTo(x + w, y + h - radius);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+  ctx.lineTo(x + radius, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+  ctx.lineTo(x, y + radius);
+  ctx.quadraticCurveTo(x, y, x + radius, y);
+  ctx.closePath();
+}
+
+function fitCanvasText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number
+): string {
+  const raw = String(text || '');
+  if (ctx.measureText(raw).width <= maxWidth) return raw;
+  let trimmed = raw;
+  while (trimmed.length > 1 && ctx.measureText(`${trimmed}…`).width > maxWidth) {
+    trimmed = trimmed.slice(0, -1);
+  }
+  return `${trimmed}…`;
+}
+
+export function buildStockReceiptCanvasDataUrl(payload: {
+  id?: number;
+  storeName: string;
+  requester: string;
+  dateTime: string;
+  items: StockLogItem[];
+  totalPieces: number;
+  subtotal?: number;
+  vatAmount?: number;
+  grandTotal: number;
+  vatExempt: boolean;
+}): string {
+  const items = payload.items || [];
+  const itemsSubtotal = items.reduce(
+    (sum, it) => sum + Number(it.lineTotal || 0),
+    0
+  );
+  const subtotal =
+    typeof payload.subtotal === 'number' ? payload.subtotal : itemsSubtotal;
+  const vatAmount = payload.vatExempt
+    ? 0
+    : typeof payload.vatAmount === 'number'
+      ? payload.vatAmount
+      : Math.max(0, Number(payload.grandTotal || 0) - subtotal);
+
+  const fontSans = '"Plus Jakarta Sans", "Noto Sans Thai", system-ui, sans-serif';
+  const fontMono = '"JetBrains Mono", "Plus Jakarta Sans", "Noto Sans Thai", monospace';
+
+  const width = 920;
+  const outerPad = 24;
+  const cardX = outerPad;
+  const cardY = outerPad;
+  const cardW = width - outerPad * 2;
+  const innerX = cardX + 34;
+  const innerW = cardW - 68;
+
+  const headerH = 148;
+  const metaH = 104;
+  const tableHeaderH = 54;
+  const rowH = 70;
+  const rowsCount = Math.max(1, items.length);
+  const itemsSectionH = rowsCount * rowH;
+  const summaryTopGap = 22;
+  const summaryCardH = 194;
+  const footerNoteH = 44;
+
+  const cardH =
+    headerH +
+    metaH +
+    tableHeaderH +
+    itemsSectionH +
+    summaryTopGap +
+    summaryCardH +
+    footerNoteH;
+  const height = cardH + outerPad * 2;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return '';
+
+  // Outer Imperial Backdrop
+  ctx.fillStyle = '#1b0505';
+  ctx.fillRect(0, 0, width, height);
+
+  // Subtle decorative warm glow inside backdrop
+  const bgGlow = ctx.createLinearGradient(0, 0, width, height);
+  bgGlow.addColorStop(0, 'rgba(153, 27, 27, 0.28)');
+  bgGlow.addColorStop(0.5, 'rgba(217, 119, 6, 0.08)');
+  bgGlow.addColorStop(1, 'rgba(69, 10, 10, 0.35)');
+  ctx.fillStyle = bgGlow;
+  ctx.fillRect(0, 0, width, height);
+
+  // Main Porcelain Ivory Receipt Card
+  drawRoundedRectPath(ctx, cardX, cardY, cardW, cardH, 26);
+  ctx.fillStyle = '#fffdf8';
+  ctx.fill();
+  ctx.lineWidth = 2.5;
+  ctx.strokeStyle = 'rgba(217, 119, 6, 0.55)';
+  ctx.stroke();
+
+  // Clip Header inside rounded card top
+  ctx.save();
+  drawRoundedRectPath(ctx, cardX, cardY, cardW, cardH, 26);
+  ctx.clip();
+
+  const headerGrad = ctx.createLinearGradient(cardX, cardY, cardX + cardW, cardY + headerH);
+  headerGrad.addColorStop(0, '#450a0a');
+  headerGrad.addColorStop(0.65, '#2b0606');
+  headerGrad.addColorStop(1, '#1a0404');
+  ctx.fillStyle = headerGrad;
+  ctx.fillRect(cardX, cardY, cardW, headerH);
+
+  // Gold bottom accent bar on header
+  ctx.fillStyle = '#d97706';
+  ctx.fillRect(cardX, cardY + headerH - 4, cardW, 4);
+
+  // Monogram emblem box
+  drawRoundedRectPath(ctx, innerX, cardY + 32, 76, 76, 18);
+  ctx.fillStyle = 'rgba(245, 158, 11, 0.14)';
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = 'rgba(251, 191, 36, 0.65)';
+  ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#fbbf24';
+  ctx.font = `900 28px ${fontSans}`;
+  ctx.fillText('WD', innerX + 38, cardY + 71);
+
+  // Header brand kicker + Store Title
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = '#fbbf24';
+  ctx.font = `800 17px ${fontSans}`;
+  ctx.fillText('WANGDYNASTY · ใบเบิกซื้อวัตถุดิบ STOCK', innerX + 98, cardY + 56);
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = `800 34px ${fontSans}`;
+  const fittedStoreName = fitCanvasText(ctx, payload.storeName || '-', innerW - 350);
+  ctx.fillText(fittedStoreName, innerX + 98, cardY + 102);
+
+  // Top-right VAT status pill badge
+  const vatBadgeText = payload.vatExempt ? 'ยกเว้น VAT 5% (LS)' : 'รวมภาษี VAT 5%';
+  ctx.font = `800 17px ${fontSans}`;
+  const badgeTextW = ctx.measureText(vatBadgeText).width;
+  const badgeW = badgeTextW + 34;
+  const badgeH = 42;
+  const badgeX = cardX + cardW - 34 - badgeW;
+  const badgeY = cardY + 50;
+
+  drawRoundedRectPath(ctx, badgeX, badgeY, badgeW, badgeH, 12);
+  ctx.fillStyle = payload.vatExempt
+    ? 'rgba(16, 185, 129, 0.18)'
+    : 'rgba(245, 158, 11, 0.18)';
+  ctx.fill();
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = payload.vatExempt
+    ? 'rgba(52, 211, 153, 0.6)'
+    : 'rgba(251, 191, 36, 0.7)';
+  ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = payload.vatExempt ? '#6ee7b7' : '#fde68a';
+  ctx.fillText(vatBadgeText, badgeX + badgeW / 2, badgeY + badgeH / 2 + 1);
+
+  // Metadata Strip
+  const metaY = cardY + headerH;
+  ctx.fillStyle = '#faf4e8';
+  ctx.fillRect(cardX, metaY, cardW, metaH);
+  ctx.fillStyle = '#e7dcc8';
+  ctx.fillRect(cardX, metaY + metaH - 1.5, cardW, 1.5);
+
+  const col1X = innerX;
+  const col2X = innerX + Math.round(innerW * 0.42);
+  const col3X = innerX + Math.round(innerW * 0.77);
+
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+
+  // Vertical subtle separators in metadata strip
+  ctx.fillStyle = '#e2d5be';
+  ctx.fillRect(col2X - 24, metaY + 20, 1.5, metaH - 40);
+  ctx.fillRect(col3X - 24, metaY + 20, 1.5, metaH - 40);
+
+  // Meta Col 1: Requester
+  ctx.fillStyle = '#9a3412';
+  ctx.font = `700 15px ${fontSans}`;
+  ctx.fillText('ผู้เบิกซื้อ', col1X, metaY + 36);
+  ctx.fillStyle = '#1c1917';
+  ctx.font = `800 23px ${fontSans}`;
+  ctx.fillText(fitCanvasText(ctx, payload.requester || '-', col2X - col1X - 42), col1X, metaY + 72);
+
+  // Meta Col 2: Date & Time
+  ctx.fillStyle = '#9a3412';
+  ctx.font = `700 15px ${fontSans}`;
+  ctx.fillText('วันที่และเวลา', col2X, metaY + 36);
+  ctx.fillStyle = '#1c1917';
+  ctx.font = `800 21px ${fontSans}`;
+  ctx.fillText(fitCanvasText(ctx, payload.dateTime || '-', col3X - col2X - 40), col2X, metaY + 72);
+
+  // Meta Col 3: Summary Count
+  ctx.fillStyle = '#9a3412';
+  ctx.font = `700 15px ${fontSans}`;
+  ctx.fillText('สรุปจำนวน', col3X, metaY + 36);
+  ctx.fillStyle = '#7f1d1d';
+  ctx.font = `800 21px ${fontSans}`;
+  ctx.fillText(`${items.length} รายการ · ${Number(payload.totalPieces || 0)} ชิ้น`, col3X, metaY + 72);
+
+  // Table Column Header
+  let y = metaY + metaH;
+  ctx.fillStyle = '#f5efe2';
+  ctx.fillRect(cardX, y, cardW, tableHeaderH);
+  ctx.fillStyle = '#e2d5be';
+  ctx.fillRect(cardX, y + tableHeaderH - 1.5, cardW, 1.5);
+
+  const qtyColCenterX = innerX + innerW - 220;
+  const totalColRightX = innerX + innerW;
+
+  ctx.fillStyle = '#78350f';
+  ctx.font = `800 17px ${fontSans}`;
+  ctx.textAlign = 'left';
+  ctx.fillText('ลำดับ / รายการวัตถุดิบ', innerX, y + 34);
+  ctx.textAlign = 'center';
+  ctx.fillText('จำนวน', qtyColCenterX, y + 34);
+  ctx.textAlign = 'right';
+  ctx.fillText('รวมเงิน (฿)', totalColRightX, y + 34);
+
+  y += tableHeaderH;
+
+  // Item Rows
+  if (items.length === 0) {
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#78716c';
+    ctx.font = `700 20px ${fontSans}`;
+    ctx.fillText('ไม่มีรายการวัตถุดิบ', cardX + cardW / 2, y + rowH / 2 + 6);
+    y += rowH;
+  } else {
+    items.forEach((it, idx) => {
+      if (idx % 2 === 1) {
+        ctx.fillStyle = '#faf6ed';
+        ctx.fillRect(cardX, y, cardW, rowH);
+      }
+
+      // Subtle row divider
+      ctx.fillStyle = '#efe7d6';
+      ctx.fillRect(innerX, y + rowH - 1, innerW, 1);
+
+      // Row Number Pill Badge
+      const badgeSize = 38;
+      const numBadgeY = y + Math.round((rowH - badgeSize) / 2);
+      drawRoundedRectPath(ctx, innerX, numBadgeY, badgeSize, badgeSize, 10);
+      ctx.fillStyle = '#fee2e2';
+      ctx.fill();
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = '#fca5a5';
+      ctx.stroke();
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#7f1d1d';
+      ctx.font = `800 18px ${fontMono}`;
+      ctx.fillText(String(idx + 1).padStart(2, '0'), innerX + badgeSize / 2, numBadgeY + badgeSize / 2 + 1);
+
+      // Item Name + Unit Price Subtext
+      const textStartX = innerX + badgeSize + 18;
+      const maxNameWidth = qtyColCenterX - textStartX - 74;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'alphabetic';
+
+      const unitPrice = Number(it.price || 0);
+      if (unitPrice > 0) {
+        ctx.fillStyle = '#1c1917';
+        ctx.font = `800 22px ${fontSans}`;
+        ctx.fillText(fitCanvasText(ctx, it.name || '-', maxNameWidth), textStartX, y + 33);
+
+        ctx.fillStyle = '#78716c';
+        ctx.font = `600 15px ${fontSans}`;
+        ctx.fillText(
+          `ราคาต่อหน่วย ${unitPrice.toLocaleString('th-TH')} ฿`,
+          textStartX,
+          y + 56
+        );
+      } else {
+        ctx.fillStyle = '#1c1917';
+        ctx.font = `800 23px ${fontSans}`;
+        ctx.fillText(fitCanvasText(ctx, it.name || '-', maxNameWidth), textStartX, y + 43);
+      }
+
+      // Quantity Badge
+      const qtyStr = `× ${Number(it.qty || 0)}`;
+      ctx.font = `800 21px ${fontMono}`;
+      const qtyTextW = ctx.measureText(qtyStr).width;
+      const qtyPillW = Math.max(82, qtyTextW + 26);
+      const qtyPillH = 40;
+      const qtyPillX = qtyColCenterX - qtyPillW / 2;
+      const qtyPillY = y + Math.round((rowH - qtyPillH) / 2);
+
+      drawRoundedRectPath(ctx, qtyPillX, qtyPillY, qtyPillW, qtyPillH, 11);
+      ctx.fillStyle = '#fef3c7';
+      ctx.fill();
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = '#fcd34d';
+      ctx.stroke();
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#78350f';
+      ctx.fillText(qtyStr, qtyColCenterX, qtyPillY + qtyPillH / 2 + 1);
+
+      // Line Total (Right-Aligned)
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#1c1917';
+      ctx.font = `800 24px ${fontMono}`;
+      ctx.fillText(
+        `${Number(it.lineTotal || 0).toLocaleString('th-TH')} ฿`,
+        totalColRightX,
+        y + rowH / 2 + 1
+      );
+
+      y += rowH;
+    });
+  }
+
+  // Dark Crimson Executive Summary Panel
+  y += summaryTopGap;
+  const sumX = innerX;
+  const sumW = innerW;
+  drawRoundedRectPath(ctx, sumX, y, sumW, summaryCardH, 20);
+  const sumGrad = ctx.createLinearGradient(sumX, y, sumX + sumW, y + summaryCardH);
+  sumGrad.addColorStop(0, '#2c0707');
+  sumGrad.addColorStop(1, '#1a0404');
+  ctx.fillStyle = sumGrad;
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = 'rgba(245, 158, 11, 0.55)';
+  ctx.stroke();
+
+  const sumLeftX = sumX + 30;
+  const sumRightX = sumX + sumW - 30;
+  let sy = y + 46;
+
+  ctx.textBaseline = 'alphabetic';
+
+  if (payload.vatExempt) {
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#fde68a';
+    ctx.font = `700 20px ${fontSans}`;
+    ctx.fillText(`ยอดรวมสินค้า (${Number(payload.totalPieces || 0)} ชิ้น)`, sumLeftX, sy);
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#ffffff';
+    ctx.font = `800 22px ${fontMono}`;
+    ctx.fillText(`${Number(subtotal).toLocaleString('th-TH')} ฿`, sumRightX, sy);
+
+    sy += 38;
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#a7f3d0';
+    ctx.font = `700 19px ${fontSans}`;
+    ctx.fillText('สิทธิพิเศษร้าน LS', sumLeftX, sy);
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#34d399';
+    ctx.font = `800 20px ${fontSans}`;
+    ctx.fillText('ยกเว้นภาษี 5% ทุกชิ้น', sumRightX, sy);
+  } else {
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#e7e5e4';
+    ctx.font = `700 20px ${fontSans}`;
+    ctx.fillText(
+      `ยอดรวมสินค้าก่อนภาษี (${Number(payload.totalPieces || 0)} ชิ้น)`,
+      sumLeftX,
+      sy
+    );
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#ffffff';
+    ctx.font = `800 22px ${fontMono}`;
+    ctx.fillText(`${Number(subtotal).toLocaleString('th-TH')} ฿`, sumRightX, sy);
+
+    sy += 38;
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#fcd34d';
+    ctx.font = `700 20px ${fontSans}`;
+    ctx.fillText('ภาษีมูลค่าเพิ่ม (VAT 5%)', sumLeftX, sy);
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#fbbf24';
+    ctx.font = `800 22px ${fontMono}`;
+    ctx.fillText(`+${Number(vatAmount).toLocaleString('th-TH')} ฿`, sumRightX, sy);
+
+    sy += 28;
+    // Extra breathing line when VAT is present
+  }
+
+  // Gold hairline inside Summary Panel
+  const divY = payload.vatExempt ? sy + 22 : sy - 6;
+  ctx.fillStyle = 'rgba(251, 191, 36, 0.35)';
+  ctx.fillRect(sumLeftX, divY, sumW - 60, 1.5);
+
+  const grandY = divY + 52;
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#fef3c7';
+  ctx.font = `800 26px ${fontSans}`;
+  ctx.fillText('ยอดรวมสุทธิ', sumLeftX, grandY);
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#fbbf24';
+  ctx.font = `800 40px ${fontMono}`;
+  ctx.fillText(
+    `${Number(payload.grandTotal || 0).toLocaleString('th-TH')} ฿`,
+    sumRightX,
+    grandY + 2
+  );
+
+  // Clean Footer Caption
+  const footerY = y + summaryCardH + 28;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = '#9a3412';
+  ctx.font = `700 15px ${fontSans}`;
+  ctx.fillText(
+    'WANGDYNASTY MANAGEMENT SYSTEM · เอกสารสรุปการเบิกซื้อวัตถุดิบ',
+    cardX + cardW / 2,
+    footerY
+  );
+
+  ctx.restore();
+
+  return canvas.toDataURL('image/png');
+}
+
+export async function copyImageDataUrlToClipboard(dataUrl: string): Promise<boolean> {
+  try {
+    const res = await fetch(dataUrl);
+    const blob = await res.blob();
+    if (navigator.clipboard && window.ClipboardItem) {
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      return true;
+    }
+  } catch {
+    // fallback below
+  }
+  try {
+    const tempDiv = document.createElement('div');
+    tempDiv.style.position = 'fixed';
+    tempDiv.style.left = '-9999px';
+    const img = document.createElement('img');
+    img.src = dataUrl;
+    tempDiv.appendChild(img);
+    document.body.appendChild(tempDiv);
+    const range = document.createRange();
+    range.selectNode(tempDiv);
+    window.getSelection()?.removeAllRanges();
+    window.getSelection()?.addRange(range);
+    const ok = document.execCommand('copy');
+    window.getSelection()?.removeAllRanges();
+    tempDiv.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+let sharedAudioCtx: AudioContext | null = null;
+
+function getAudioContext(): AudioContext | null {
+  if (typeof window === 'undefined') return null;
+  if (!sharedAudioCtx) {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (AudioCtx) sharedAudioCtx = new AudioCtx();
+  }
+  if (sharedAudioCtx && sharedAudioCtx.state === 'suspended') {
+    sharedAudioCtx.resume().catch(() => {});
+  }
+  return sharedAudioCtx;
+}
+
+export function playSoftClickSound(): void {
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(320, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(140, ctx.currentTime + 0.035);
+    gain.gain.setValueAtTime(0.03, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.035);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.04);
+  } catch {
+    // ignore audio error
+  }
+}
+
+export function unlockAudioContext(): void {
+  getAudioContext();
+}
+
+export function playKitchenOrderChime(): void {
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return;
+    // Clear 3-note restaurant kitchen bell chime (E5 -> G5 -> C6)
+    const notes = [659.25, 783.99, 1046.5];
+    notes.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      const start = ctx.currentTime + idx * 0.13;
+      osc.frequency.setValueAtTime(freq, start);
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.linearRampToValueAtTime(0.22, start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.52);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.55);
+    });
+  } catch {
+    // ignore audio error
+  }
+}
