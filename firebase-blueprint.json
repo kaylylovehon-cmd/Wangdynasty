@@ -9,6 +9,9 @@
         "roles": { "type": "array", "description": "List of available staff job role names" },
         "lsInventoryBalances": { "type": "object", "description": "Map of LS Customs item ID to quantity" },
         "menuPriceOverrides": { "type": "object", "description": "Map of menu ID to custom selling price" },
+        "weeklyShareRules": { "type": "array", "description": "Editable weekly profit-sharing split rules and recipient lists per store" },
+        "rolePaymentRules": { "type": "array", "description": "Configurable salary payment rules (min/max salary, min hours, base rate, hourly rate, calc mode) per job role" },
+        "questConfigs": { "type": "array", "description": "Per-store POS quest visibility toggle, target revenue amount, and date range configuration" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["workspaceId", "roles", "lsInventoryBalances", "updatedAt"]
@@ -81,6 +84,7 @@
         "pin": { "type": "string", "maxLength": 20 },
         "accessType": { "type": "string", "maxLength": 40 },
         "allowedStore": { "type": "string", "maxLength": 64 },
+        "allowedStores": { "type": "array", "description": "List of store IDs the staff member can view in P&L and Quest" },
         "accessLabel": { "type": "string", "maxLength": 120 },
         "actorUid": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -178,6 +182,8 @@
         "subtotal": { "type": "number" },
         "discountAmount": { "type": "number" },
         "grandTotal": { "type": "number" },
+        "bagCount": { "type": "number" },
+        "bagCost": { "type": "number" },
         "status": { "type": "string", "enum": ["kitchen", "cooked", "served", "paid"] },
         "createdAt": { "type": "string", "maxLength": 64 },
         "createdTime": { "type": "string", "maxLength": 40 },
@@ -305,6 +311,82 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["workspaceId", "id", "code", "name", "phone", "tier", "expiresAt", "actorUid", "createdAt", "updatedAt"]
+    },
+    "BagLog": {
+      "title": "BagLog",
+      "description": "Standalone bag expense entry (200 THB per bag) counted as store cost in Profit & Loss.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 64 },
+        "id": { "type": "number" },
+        "storeId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "storeName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "bagCount": { "type": "number" },
+        "unitPrice": { "type": "number" },
+        "totalCost": { "type": "number" },
+        "dateKey": { "type": "string", "maxLength": 32 },
+        "note": { "type": "string", "maxLength": 200 },
+        "recordedBy": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "workspaceId",
+        "id",
+        "storeId",
+        "storeName",
+        "bagCount",
+        "unitPrice",
+        "totalCost",
+        "dateKey",
+        "note",
+        "recordedBy",
+        "actorUid",
+        "createdAt"
+      ]
+    },
+    "WeeklyProfitShare": {
+      "title": "WeeklyProfitShare",
+      "description": "Confirmed weekly profit-sharing breakdown across stores and partners.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 64 },
+        "id": { "type": "number" },
+        "startDate": { "type": "string", "maxLength": 32 },
+        "endDate": { "type": "string", "maxLength": 32 },
+        "rangeLabel": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "stores": { "type": "array" },
+        "recipientTotals": { "type": "array" },
+        "totalPosRevenue": { "type": "number" },
+        "totalStockCost": { "type": "number" },
+        "totalBagCost": { "type": "number" },
+        "totalNetProfit": { "type": "number" },
+        "confirmedBy": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "confirmedAt": { "type": "string", "maxLength": 80 },
+        "isDeleted": { "type": "boolean" },
+        "deletedBy": { "type": "string", "maxLength": 120 },
+        "deletedAt": { "type": "string", "maxLength": 80 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "workspaceId",
+        "id",
+        "startDate",
+        "endDate",
+        "rangeLabel",
+        "stores",
+        "recipientTotals",
+        "totalPosRevenue",
+        "totalStockCost",
+        "totalBagCost",
+        "totalNetProfit",
+        "confirmedBy",
+        "confirmedAt",
+        "actorUid",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -359,6 +441,14 @@
     "/members/{memberId}": {
       "schema": { "$ref": "#/entities/Member" },
       "description": "Registered customer memberships."
+    },
+    "/bag_logs/{logId}": {
+      "schema": { "$ref": "#/entities/BagLog" },
+      "description": "Store bag expense entries counted as cost in P&L."
+    },
+    "/weekly_profit_shares/{shareId}": {
+      "schema": { "$ref": "#/entities/WeeklyProfitShare" },
+      "description": "Admin-confirmed weekly profit-sharing payouts per store and partner."
     }
   }
 }

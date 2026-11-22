@@ -8,6 +8,7 @@ import {
   Repeat,
   ShieldCheck,
   ShoppingBag,
+  Target,
 } from 'lucide-react';
 import type { AppViewName } from '../types';
 
@@ -16,6 +17,7 @@ interface HomeViewProps {
   activeRole: string;
   isFullAdmin: boolean;
   canAccessPnL: boolean;
+  canAccessQuest: boolean;
   onOpenLogin: () => void;
   onOpenQuickRoleSwitch: () => void;
   onLogout: () => void;
@@ -27,6 +29,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   activeRole,
   isFullAdmin,
   canAccessPnL,
+  canAccessQuest,
   onOpenLogin,
   onOpenQuickRoleSwitch,
   onLogout,
@@ -44,6 +47,16 @@ export const HomeView: React.FC<HomeViewProps> = ({
       accent: 'bg-red-50 text-red-800 border-red-200',
       iconBg: 'bg-red-800 text-amber-300 border border-amber-400/40',
       visible: true,
+    },
+    {
+      view: 'quest' as AppViewName,
+      title: 'ระบบ Quest ร้านค้า',
+      desc: 'เปิด-ปิดเควส กำหนดเป้าหมายยอดขาย POS และดูแถบความคืบหน้า',
+      Icon: Target,
+      badge: 'Quest',
+      accent: 'bg-amber-50 text-red-900 border-amber-300',
+      iconBg: 'bg-[#2c0909] text-amber-300 border border-amber-500/40',
+      visible: canAccessQuest,
     },
     {
       view: 'stock' as AppViewName,
@@ -87,10 +100,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
     },
     {
       view: 'admin' as AppViewName,
-      title: 'ระบบผู้ดูแล Admin',
-      desc: 'จัดการพนักงานและตำแหน่งงานในระบบ',
+      title: 'พนักงาน',
+      desc: 'จัดการรายชื่อพนักงาน ตำแหน่งงาน รหัสผ่าน และสิทธิ์งบการเงิน',
       Icon: ShieldCheck,
-      badge: 'Admin',
+      badge: 'พนักงาน',
       accent: 'bg-rose-50 text-red-800 border-red-200',
       iconBg: 'bg-red-700 text-amber-100',
       visible: isFullAdmin,

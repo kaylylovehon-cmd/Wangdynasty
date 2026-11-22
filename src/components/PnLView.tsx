@@ -1,28 +1,79 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BellRing,
+  Calculator,
+  CalendarRange,
   CheckCircle2,
+  Crown,
   Eye,
   LayoutDashboard,
   Package,
+  PieChart,
+  Plus,
   Receipt,
+  RotateCcw,
+  Save,
   Search,
+  Settings2,
+  ShoppingBag,
   Trash2,
   UserCheck,
+  Users,
   X,
 } from 'lucide-react';
-import { STOCK_STORES } from '../data/catalogs';
-import type { PnLDatePreset, ShopOrder, StockDeleteLog, StockLog } from '../types';
+import {
+  BAG_UNIT_PRICE,
+  STOCK_STORES,
+  buildEqualSplitPercents,
+  getDefaultWeeklyShareRuleConfigs,
+  splitShopOrderRevenue,
+} from '../data/catalogs';
+import type {
+  BagLog,
+  PnLDatePreset,
+  ShopOrder,
+  StaffUser,
+  StockDeleteLog,
+  StockLog,
+  WeeklyProfitShare,
+  WeeklyProfitShareRecipientBreakdown,
+  WeeklyProfitShareRecipientTotal,
+  WeeklyProfitShareRuleConfig,
+  WeeklyProfitShareStoreEntry,
+} from '../types';
+import {
+  formatThaiDateFromDateKey,
+  getPreviousSunSatWeekBounds,
+  getSunSatWeekBounds,
+  parseFlexibleDateStr,
+  toLocalDateStr as payrollToLocalDateStr,
+} from '../utils/payroll';
 import { StoreLogo } from './StoreLogo';
 
-type PnLSidebarTab = 'overview' | 'pos_sale' | 'bill_stock';
+type PnLSidebarTab = 'overview' | 'pos_sale' | 'bill_stock' | 'weekly_share';
+
+interface WeeklyShareDraft {
+  startDate: string;
+  endDate: string;
+  rangeLabel: string;
+  stores: WeeklyProfitShareStoreEntry[];
+  recipientTotals: WeeklyProfitShareRecipientTotal[];
+  totalPosRevenue: number;
+  totalStockCost: number;
+  totalBagCost: number;
+  totalNetProfit: number;
+}
 
 interface PnLViewProps {
-  allowedStore: string | null;
+  allowedStores: string[] | 'all' | null;
   shopOrders: ShopOrder[];
   stockLogs: StockLog[];
   stockDeleteLogs: StockDeleteLog[];
+  bagLogs: BagLog[];
+  weeklyProfitShares: WeeklyProfitShare[];
+  weeklyShareRules: WeeklyProfitShareRuleConfig[];
+  users: StaffUser[];
   isFullAdmin: boolean;
   pnlDatePreset: PnLDatePreset;
   onSetDatePreset: (preset: PnLDatePreset) => void;
@@ -32,13 +83,18 @@ interface PnLViewProps {
   onCancelPendingStockLog: (logId: number) => void;
   onRequestDeleteStockLog: (logId: number) => void;
   onViewStockReceipt: (logId: number) => void;
-}
-
-function toLocalDateStr(d: Date): string {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
+  onAddBagLog: (
+    storeId: string,
+    bagCount: number,
+    dateKey: string,
+    note: string
+  ) => void;
+  onDeleteBagLog: (logId: number) => void;
+  onConfirmWeeklyProfitShare: (
+    draft: Omit<WeeklyProfitShare, 'id' | 'confirmedBy' | 'confirmedAt'>
+  ) => Promise<boolean>;
+  onDeleteWeeklyProfitShare: (shareId: number) => void;
+  onSaveWeeklyShareRules: (rules: WeeklyProfitShareRuleConfig[]) => void;
 }
 
 function getDateRangeForPnLPreset(preset: PnLDatePreset): {
@@ -47,16 +103,22 @@ function getDateRangeForPnLPreset(preset: PnLDatePreset): {
 } {
   const now = new Date();
   if (preset === 'today') {
-    const today = toLocalDateStr(now);
+    const today = payrollToLocalDateStr(now);
     return { startDate: today, endDate: today };
   }
   if (preset === '7d') {
     const past = new Date(now.getTime() - 6 * 24 * 60 * 60 * 1000);
-    return { startDate: toLocalDateStr(past), endDate: toLocalDateStr(now) };
+    return {
+      startDate: payrollToLocalDateStr(past),
+      endDate: payrollToLocalDateStr(now),
+    };
   }
   if (preset === 'month') {
     const firstDay = new Date(now.getFullYear(), now.getMonth(), 1);
-    return { startDate: toLocalDateStr(firstDay), endDate: toLocalDateStr(now) };
+    return {
+      startDate: payrollToLocalDateStr(firstDay),
+      endDate: payrollToLocalDateStr(now),
+    };
   }
   return { startDate: '', endDate: '' };
 }
@@ -70,17 +132,40 @@ function isIsoInDateRange(
   if (!isoStr) return true;
   const parsed = new Date(isoStr);
   if (Number.isNaN(parsed.getTime())) return true;
-  const dStr = toLocalDateStr(parsed);
+  const dStr = payrollToLocalDateStr(parsed);
   if (startDateStr && dStr < startDateStr) return false;
   if (endDateStr && dStr > endDateStr) return false;
   return true;
 }
 
+function isDateKeyInRange(
+  dateKey: string | undefined,
+  startDateStr: string,
+  endDateStr: string
+): boolean {
+  if (!startDateStr && !endDateStr) return true;
+  const parsedKey = parseFlexibleDateStr(dateKey);
+  if (!parsedKey) return true;
+  if (startDateStr && parsedKey < startDateStr) return false;
+  if (endDateStr && parsedKey > endDateStr) return false;
+  return true;
+}
+
+function formatMoney(val: number): string {
+  return Number(val || 0).toLocaleString('th-TH', {
+    maximumFractionDigits: 2,
+  });
+}
+
 export const PnLView: React.FC<PnLViewProps> = ({
-  allowedStore,
+  allowedStores,
   shopOrders,
   stockLogs,
   stockDeleteLogs,
+  bagLogs,
+  weeklyProfitShares,
+  weeklyShareRules,
+  users,
   isFullAdmin,
   pnlDatePreset,
   onSetDatePreset,
@@ -90,6 +175,11 @@ export const PnLView: React.FC<PnLViewProps> = ({
   onCancelPendingStockLog,
   onRequestDeleteStockLog,
   onViewStockReceipt,
+  onAddBagLog,
+  onDeleteBagLog,
+  onConfirmWeeklyProfitShare,
+  onDeleteWeeklyProfitShare,
+  onSaveWeeklyShareRules,
 }) => {
   const [activeTab, setActiveTab] = useState<PnLSidebarTab>('overview');
   const initialRange = getDateRangeForPnLPreset(pnlDatePreset);
@@ -104,6 +194,14 @@ export const PnLView: React.FC<PnLViewProps> = ({
       setEndDate(next.endDate);
     }
   }, [pnlDatePreset, isManualDateRange]);
+
+  // Guard: strictly disallow non-full-admins from weekly_share tab
+  useEffect(() => {
+    if (!isFullAdmin && activeTab === 'weekly_share') {
+      setActiveTab('overview');
+    }
+  }, [isFullAdmin, activeTab]);
+
   const [storeFilter, setStoreFilter] = useState('all');
   const [typeFilter, setTypeFilter] = useState<'all' | 'revenue' | 'cost'>('all');
 
@@ -114,19 +212,126 @@ export const PnLView: React.FC<PnLViewProps> = ({
   // Bill Stock specific filters
   const [stockSelectedName, setStockSelectedName] = useState('all');
   const [stockSearchQuery, setStockSearchQuery] = useState('');
-  const [billStockSubView, setBillStockSubView] = useState<'all' | 'pending' | 'deleted'>('all');
+  const [billStockSubView, setBillStockSubView] = useState<
+    'all' | 'pending' | 'deleted'
+  >('all');
+
+  const permittedStores = useMemo(() => {
+    if (allowedStores === 'all') return STOCK_STORES;
+    if (Array.isArray(allowedStores) && allowedStores.length > 0) {
+      return STOCK_STORES.filter((s) => allowedStores.includes(s.id));
+    }
+    return [];
+  }, [allowedStores]);
+
+  const permittedStoreIds = useMemo(
+    () => new Set(permittedStores.map((s) => s.id)),
+    [permittedStores]
+  );
+
+  const canSelectMultipleStores = permittedStores.length > 1;
+
+  // Standalone Bag Expense Form
+  const defaultBagStoreId = permittedStores[0]?.id || STOCK_STORES[0].id;
+  const [bagStoreId, setBagStoreId] = useState(defaultBagStoreId);
+  const [bagInputCount, setBagInputCount] = useState(1);
+  const [bagInputDate, setBagInputDate] = useState(() =>
+    payrollToLocalDateStr(new Date())
+  );
+  const [bagInputNote, setBagInputNote] = useState('');
+
+  useEffect(() => {
+    if (permittedStores.length > 0 && !permittedStoreIds.has(bagStoreId)) {
+      setBagStoreId(permittedStores[0].id);
+    }
+    if (storeFilter !== 'all' && !permittedStoreIds.has(storeFilter)) {
+      setStoreFilter('all');
+    }
+  }, [permittedStores, permittedStoreIds, bagStoreId, storeFilter]);
+
+  // Weekly Profit-Sharing Draft Preview & Rule Editor (Admin only)
+  const [shareDraft, setShareDraft] = useState<WeeklyShareDraft | null>(null);
+  const [confirmDeleteShare, setConfirmDeleteShare] =
+    useState<WeeklyProfitShare | null>(null);
+  const [showRuleEditor, setShowRuleEditor] = useState(false);
+  const [draftShareRules, setDraftShareRules] = useState<
+    WeeklyProfitShareRuleConfig[]
+  >(() => getDefaultWeeklyShareRuleConfigs());
+  const [selectedAddUserByStore, setSelectedAddUserByStore] = useState<
+    Record<string, string>
+  >({});
+  const [addStoreSelection, setAddStoreSelection] = useState('');
+  const [quickAddPosStoreId, setQuickAddPosStoreId] = useState('');
+  const [ruleEditorError, setRuleEditorError] = useState('');
+  const [isSavingWeeklyShare, setIsSavingWeeklyShare] = useState(false);
+  const weeklyHistoryRef = useRef<HTMLDivElement | null>(null);
+
+  // Clear stale draft whenever date filters change
+  useEffect(() => {
+    setShareDraft(null);
+  }, [startDate, endDate]);
+
+  const effectiveShareRules = useMemo<WeeklyProfitShareRuleConfig[]>(() => {
+    if (Array.isArray(weeklyShareRules) && weeklyShareRules.length > 0) {
+      return weeklyShareRules.map((r) => ({
+        storeId: r.storeId,
+        storeName:
+          r.storeName ||
+          STOCK_STORES.find((s) => s.id === r.storeId)?.name ||
+          r.storeId,
+        isEqualSplit: r.isEqualSplit !== false,
+        recipients: Array.isArray(r.recipients) ? r.recipients : [],
+      }));
+    }
+    return getDefaultWeeklyShareRuleConfigs();
+  }, [weeklyShareRules]);
+
+  const allPosStores = useMemo(() => {
+    const map = new Map<string, (typeof STOCK_STORES)[number]>();
+    STOCK_STORES.forEach((s) => map.set(s.id, s));
+    [...(shopOrders || []), ...(stockLogs || []), ...(bagLogs || [])].forEach(
+      (rec) => {
+        if (rec.storeId && !map.has(rec.storeId)) {
+          map.set(rec.storeId, {
+            id: rec.storeId,
+            name: rec.storeName || rec.storeId,
+            icon: '🏪',
+            logo: '',
+            desc: 'ร้านค้าในระบบ POS',
+            vatExempt: false,
+          });
+        }
+      }
+    );
+    return Array.from(map.values());
+  }, [shopOrders, stockLogs, bagLogs]);
+
+  const sortedSystemUsers = useMemo(
+    () =>
+      [...(users || [])].sort((a, b) =>
+        String(a.name || '').localeCompare(String(b.name || ''), 'en')
+      ),
+    [users]
+  );
 
   // Modals
-  const [confirmDeleteBill, setConfirmDeleteBill] = useState<ShopOrder | null>(null);
-  const [confirmDeleteStockLog, setConfirmDeleteStockLog] = useState<StockLog | null>(null);
+  const [confirmDeleteBill, setConfirmDeleteBill] = useState<ShopOrder | null>(
+    null
+  );
+  const [confirmDeleteStockLog, setConfirmDeleteStockLog] =
+    useState<StockLog | null>(null);
 
-  const effectiveStoreFilter = allowedStore === 'all' ? storeFilter : allowedStore || 'all';
+  const effectiveStoreFilter = canSelectMultipleStores
+    ? storeFilter === 'all' || permittedStoreIds.has(storeFilter)
+      ? storeFilter
+      : 'all'
+    : permittedStores[0]?.id || 'all';
   const targetStores = useMemo(
     () =>
       effectiveStoreFilter === 'all'
-        ? STOCK_STORES
-        : STOCK_STORES.filter((s) => s.id === effectiveStoreFilter),
-    [effectiveStoreFilter]
+        ? permittedStores
+        : permittedStores.filter((s) => s.id === effectiveStoreFilter),
+    [effectiveStoreFilter, permittedStores]
   );
   const targetStoreIds = useMemo(
     () => new Set(targetStores.map((s) => s.id)),
@@ -161,7 +366,7 @@ export const PnLView: React.FC<PnLViewProps> = ({
     return Array.from(names).sort((a, b) => a.localeCompare(b, 'th'));
   }, [stockLogs, stockDeleteLogs, targetStoreIds]);
 
-  if (!allowedStore) return null;
+  if (!allowedStores || permittedStores.length === 0) return null;
 
   const handlePresetClick = (preset: PnLDatePreset) => {
     setIsManualDateRange(false);
@@ -171,8 +376,25 @@ export const PnLView: React.FC<PnLViewProps> = ({
     setEndDate(next.endDate);
   };
 
+  const handleSelectWeekBounds = (which: 'current' | 'previous') => {
+    const wb =
+      which === 'current'
+        ? getSunSatWeekBounds(new Date())
+        : getPreviousSunSatWeekBounds(new Date());
+    setIsManualDateRange(true);
+    setStartDate(wb.startKey);
+    setEndDate(wb.endKey);
+  };
+
   let totalRev = 0;
-  let totalCost = 0;
+  let totalStockCost = 0;
+  let totalBagCost = 0;
+  let totalBagCount = 0;
+  let totalMemberNewRev = 0;
+  let totalMemberNewCount = 0;
+  let totalMemberRenewRev = 0;
+  let totalMemberRenewCount = 0;
+  let totalMemberRev = 0;
 
   const storeStats = targetStores.map((st) => {
     const paidOrders = (shopOrders || []).filter(
@@ -184,31 +406,112 @@ export const PnLView: React.FC<PnLViewProps> = ({
     const stockPurchases = (stockLogs || []).filter(
       (l) => l.storeId === st.id && isIsoInDateRange(l.createdAt, startDate, endDate)
     );
+    const storeBagEntries = (bagLogs || []).filter(
+      (b) => b.storeId === st.id && isDateKeyInRange(b.dateKey, startDate, endDate)
+    );
 
-    const rev =
-      typeFilter === 'cost'
-        ? 0
-        : paidOrders.reduce((s, o) => s + Number(o.grandTotal || 0), 0);
-    const cost =
+    const posBagCount = paidOrders.reduce(
+      (s, o) => s + Number(o.bagCount || 0),
+      0
+    );
+    const posBagCost = paidOrders.reduce(
+      (s, o) =>
+        s +
+        Number(
+          o.bagCost !== undefined
+            ? o.bagCost
+            : Number(o.bagCount || 0) * BAG_UNIT_PRICE
+        ),
+      0
+    );
+    const manualBagCount = storeBagEntries.reduce(
+      (s, b) => s + Number(b.bagCount || 0),
+      0
+    );
+    const manualBagCost = storeBagEntries.reduce(
+      (s, b) => s + Number(b.totalCost || 0),
+      0
+    );
+
+    const orderSplitTotals = paidOrders.reduce(
+      (acc, o) => {
+        const sp = splitShopOrderRevenue(o);
+        acc.posStoreRevenue += sp.posStoreRevenue;
+        acc.memberNewRevenue += sp.memberNewRevenue;
+        acc.memberRenewRevenue += sp.memberRenewRevenue;
+        acc.memberTotalRevenue += sp.memberTotalRevenue;
+        acc.memberNewCount += sp.memberNewCount;
+        acc.memberRenewCount += sp.memberRenewCount;
+        return acc;
+      },
+      {
+        posStoreRevenue: 0,
+        memberNewRevenue: 0,
+        memberRenewRevenue: 0,
+        memberTotalRevenue: 0,
+        memberNewCount: 0,
+        memberRenewCount: 0,
+      }
+    );
+
+    const rev = typeFilter === 'cost' ? 0 : orderSplitTotals.posStoreRevenue;
+    const memberNewRev =
+      typeFilter === 'cost' ? 0 : orderSplitTotals.memberNewRevenue;
+    const memberNewCount =
+      typeFilter === 'cost' ? 0 : orderSplitTotals.memberNewCount;
+    const memberRenewRev =
+      typeFilter === 'cost' ? 0 : orderSplitTotals.memberRenewRevenue;
+    const memberRenewCount =
+      typeFilter === 'cost' ? 0 : orderSplitTotals.memberRenewCount;
+    const memberTotalRev =
+      typeFilter === 'cost' ? 0 : orderSplitTotals.memberTotalRevenue;
+
+    const stockCost =
       typeFilter === 'revenue'
         ? 0
         : stockPurchases.reduce((s, l) => s + Number(l.grandTotal || 0), 0);
-    const profit = rev - cost;
+    const bagCount = typeFilter === 'revenue' ? 0 : posBagCount + manualBagCount;
+    const bagCost = typeFilter === 'revenue' ? 0 : posBagCost + manualBagCost;
+    const combinedCost = stockCost + bagCost;
+    const profit = rev - combinedCost;
 
     totalRev += rev;
-    totalCost += cost;
+    totalStockCost += stockCost;
+    totalBagCost += bagCost;
+    totalBagCount += bagCount;
+    totalMemberNewRev += memberNewRev;
+    totalMemberNewCount += memberNewCount;
+    totalMemberRenewRev += memberRenewRev;
+    totalMemberRenewCount += memberRenewCount;
+    totalMemberRev += memberTotalRev;
 
     return {
       store: st,
       paidOrdersCount: paidOrders.length,
       stockPurchasesCount: stockPurchases.length,
+      bagCount,
+      bagCost,
       rev,
-      cost,
+      memberNewRev,
+      memberNewCount,
+      memberRenewRev,
+      memberRenewCount,
+      memberTotalRev,
+      stockCost,
+      cost: combinedCost,
       profit,
     };
   });
 
+  const totalCost = totalStockCost + totalBagCost;
   const netProfit = totalRev - totalCost;
+
+  // Filtered Bag Logs for table
+  const filteredBagLogs = (bagLogs || []).filter(
+    (b) =>
+      targetStoreIds.has(b.storeId) &&
+      isDateKeyInRange(b.dateKey, startDate, endDate)
+  );
 
   // Filtered POS Sale bills
   const scopedPaidBills = (shopOrders || []).filter(
@@ -240,8 +543,26 @@ export const PnLView: React.FC<PnLViewProps> = ({
     (s, o) => s + Number(o.grandTotal || 0),
     0
   );
+  const totalPosStoreOnlySales = filteredPaidBills.reduce(
+    (s, o) => s + splitShopOrderRevenue(o).posStoreRevenue,
+    0
+  );
+  const totalPosMemberSales = filteredPaidBills.reduce(
+    (s, o) => s + splitShopOrderRevenue(o).memberTotalRevenue,
+    0
+  );
   const totalPosDiscounts = filteredPaidBills.reduce(
     (s, o) => s + Number(o.discountAmount || 0),
+    0
+  );
+  const totalPosBagCost = filteredPaidBills.reduce(
+    (s, o) =>
+      s +
+      Number(
+        o.bagCost !== undefined
+          ? o.bagCost
+          : Number(o.bagCount || 0) * BAG_UNIT_PRICE
+      ),
     0
   );
 
@@ -296,12 +617,642 @@ export const PnLView: React.FC<PnLViewProps> = ({
     return true;
   });
 
+  // Weekly Share Rule Editor Helpers
+  const openRuleEditor = () => {
+    setDraftShareRules(structuredClone(effectiveShareRules));
+    setSelectedAddUserByStore({});
+    setAddStoreSelection('');
+    setRuleEditorError('');
+    setShowRuleEditor(true);
+  };
+
+  const handleToggleStoreSplitMode = (
+    storeId: string,
+    isEqualSplit: boolean
+  ) => {
+    setRuleEditorError('');
+    setDraftShareRules((prev) =>
+      prev.map((rule) => {
+        if (rule.storeId !== storeId) return rule;
+        if (isEqualSplit) {
+          const percents = buildEqualSplitPercents(rule.recipients.length);
+          return {
+            ...rule,
+            isEqualSplit: true,
+            recipients: rule.recipients.map((rec, idx) => ({
+              ...rec,
+              percent: percents[idx] ?? 0,
+            })),
+          };
+        }
+        return {
+          ...rule,
+          isEqualSplit: false,
+        };
+      })
+    );
+  };
+
+  const handleEqualizeStorePercents = (storeId: string) => {
+    setRuleEditorError('');
+    setDraftShareRules((prev) =>
+      prev.map((rule) => {
+        if (rule.storeId !== storeId) return rule;
+        const percents = buildEqualSplitPercents(rule.recipients.length);
+        return {
+          ...rule,
+          recipients: rule.recipients.map((rec, idx) => ({
+            ...rec,
+            percent: percents[idx] ?? 0,
+          })),
+        };
+      })
+    );
+  };
+
+  const handleUpdateRecipientPercent = (
+    storeId: string,
+    recipientName: string,
+    nextVal: number
+  ) => {
+    setRuleEditorError('');
+    const safePct = Math.max(
+      0,
+      Math.min(100, Math.round((Number(nextVal) || 0) * 100) / 100)
+    );
+    setDraftShareRules((prev) =>
+      prev.map((rule) => {
+        if (rule.storeId !== storeId) return rule;
+        return {
+          ...rule,
+          isEqualSplit: false,
+          recipients: rule.recipients.map((rec) =>
+            rec.name === recipientName ? { ...rec, percent: safePct } : rec
+          ),
+        };
+      })
+    );
+  };
+
+  const handleAddRecipientToStore = (storeId: string, pickedName?: string) => {
+    const targetName = String(
+      pickedName ?? selectedAddUserByStore[storeId] ?? ''
+    ).trim();
+    if (!targetName) return;
+    setRuleEditorError('');
+    setDraftShareRules((prev) =>
+      prev.map((rule) => {
+        if (rule.storeId !== storeId) return rule;
+        if (
+          rule.recipients.some(
+            (r) => r.name.toLowerCase() === targetName.toLowerCase()
+          )
+        ) {
+          return rule;
+        }
+        const currentSum = rule.recipients.reduce(
+          (s, r) => s + Number(r.percent || 0),
+          0
+        );
+        const remainingPct = Math.max(
+          0,
+          Math.round((100 - currentSum) * 100) / 100
+        );
+        const nextRecipients = [
+          ...rule.recipients,
+          { name: targetName, percent: remainingPct },
+        ];
+        if (rule.isEqualSplit) {
+          const percents = buildEqualSplitPercents(nextRecipients.length);
+          return {
+            ...rule,
+            recipients: nextRecipients.map((r, idx) => ({
+              ...r,
+              percent: percents[idx] ?? 0,
+            })),
+          };
+        }
+        return {
+          ...rule,
+          recipients: nextRecipients,
+        };
+      })
+    );
+    setSelectedAddUserByStore((prev) => ({ ...prev, [storeId]: '' }));
+  };
+
+  const handleRemoveRecipientFromStore = (
+    storeId: string,
+    recipientName: string
+  ) => {
+    setRuleEditorError('');
+    setDraftShareRules((prev) =>
+      prev.map((rule) => {
+        if (rule.storeId !== storeId) return rule;
+        if (rule.recipients.length <= 1) {
+          setRuleEditorError(
+            `ร้าน ${rule.storeName} ต้องมีผู้รับเงินส่วนแบ่งอย่างน้อย 1 คน`
+          );
+          return rule;
+        }
+        const nextRecipients = rule.recipients.filter(
+          (r) => r.name !== recipientName
+        );
+        if (rule.isEqualSplit) {
+          const percents = buildEqualSplitPercents(nextRecipients.length);
+          return {
+            ...rule,
+            recipients: nextRecipients.map((r, idx) => ({
+              ...r,
+              percent: percents[idx] ?? 0,
+            })),
+          };
+        }
+        return {
+          ...rule,
+          recipients: nextRecipients,
+        };
+      })
+    );
+  };
+
+  const handleAddStoreToRules = (targetStoreId?: string) => {
+    const storeIdToAdd = targetStoreId || addStoreSelection;
+    if (!storeIdToAdd) return;
+    const storeDef = allPosStores.find((s) => s.id === storeIdToAdd);
+    if (!storeDef) return;
+    if (draftShareRules.some((r) => r.storeId === storeDef.id)) return;
+    const defaultStaff =
+      sortedSystemUsers.find((u) => u.name === 'Jacky Wang')?.name ||
+      sortedSystemUsers[0]?.name ||
+      'Jacky Wang';
+    setRuleEditorError('');
+    setDraftShareRules((prev) => [
+      ...prev,
+      {
+        storeId: storeDef.id,
+        storeName: storeDef.name,
+        isEqualSplit: true,
+        recipients: [{ name: defaultStaff, percent: 100 }],
+      },
+    ]);
+    if (!targetStoreId) setAddStoreSelection('');
+  };
+
+  const handleQuickAddPosStore = (storeIdToAdd: string) => {
+    if (!storeIdToAdd) return;
+    const storeDef = allPosStores.find((s) => s.id === storeIdToAdd);
+    if (!storeDef) return;
+    const defaultStaff =
+      sortedSystemUsers.find((u) => u.name === 'Jacky Wang')?.name ||
+      sortedSystemUsers[0]?.name ||
+      'Jacky Wang';
+    const newRule: WeeklyProfitShareRuleConfig = {
+      storeId: storeDef.id,
+      storeName: storeDef.name,
+      isEqualSplit: true,
+      recipients: [{ name: defaultStaff, percent: 100 }],
+    };
+
+    if (showRuleEditor) {
+      if (!draftShareRules.some((r) => r.storeId === storeDef.id)) {
+        setDraftShareRules((prev) => [...prev, newRule]);
+      }
+      setQuickAddPosStoreId('');
+      setRuleEditorError('');
+      return;
+    }
+
+    if (effectiveShareRules.some((r) => r.storeId === storeDef.id)) {
+      setQuickAddPosStoreId('');
+      return;
+    }
+
+    const nextRules = [...structuredClone(effectiveShareRules), newRule];
+    onSaveWeeklyShareRules(nextRules);
+    setDraftShareRules(nextRules);
+    setShowRuleEditor(true);
+    setShareDraft(null);
+    setQuickAddPosStoreId('');
+    setRuleEditorError('');
+  };
+
+  const handleRemoveStoreFromRules = (storeId: string) => {
+    if (draftShareRules.length <= 1) {
+      setRuleEditorError('ต้องมีร้านค้าในระบบคำนวณส่วนแบ่งอย่างน้อย 1 ร้าน');
+      return;
+    }
+    setRuleEditorError('');
+    setDraftShareRules((prev) => prev.filter((r) => r.storeId !== storeId));
+  };
+
+  const handleSaveRuleEditor = () => {
+    for (const rule of draftShareRules) {
+      if (!rule.recipients || rule.recipients.length === 0) {
+        setRuleEditorError(
+          `ร้าน ${rule.storeName}: กรุณาเลือกผู้รับส่วนแบ่งอย่างน้อย 1 คน`
+        );
+        return;
+      }
+      if (!rule.isEqualSplit) {
+        const sumPct = rule.recipients.reduce(
+          (s, r) => s + Number(r.percent || 0),
+          0
+        );
+        if (Math.abs(sumPct - 100) > 0.05) {
+          setRuleEditorError(
+            `ร้าน ${rule.storeName}: สัดส่วนเปอร์เซ็นต์รวมปัจจุบันคือ ${Math.round(sumPct * 100) / 100}% (ต้องรวมเท่ากับ 100%)`
+          );
+          return;
+        }
+      }
+    }
+
+    const sanitizedRules: WeeklyProfitShareRuleConfig[] = draftShareRules.map(
+      (rule) => {
+        if (rule.isEqualSplit) {
+          const percents = buildEqualSplitPercents(rule.recipients.length);
+          return {
+            storeId: rule.storeId,
+            storeName: rule.storeName,
+            isEqualSplit: true,
+            recipients: rule.recipients.map((r, idx) => ({
+              name: r.name,
+              percent: percents[idx] ?? 0,
+            })),
+          };
+        }
+        return {
+          storeId: rule.storeId,
+          storeName: rule.storeName,
+          isEqualSplit: false,
+          recipients: rule.recipients.map((r) => ({
+            name: r.name,
+            percent: Math.round(Number(r.percent || 0) * 100) / 100,
+          })),
+        };
+      }
+    );
+
+    setRuleEditorError('');
+    onSaveWeeklyShareRules(sanitizedRules);
+    setShowRuleEditor(false);
+    setShareDraft(null);
+  };
+
+  // Weekly Share Calculation Handler (Preview only, requires Admin confirmation to persist)
+  const handleCalculateWeeklySharePreview = () => {
+    const rangeLabel =
+      startDate && endDate
+        ? `${formatThaiDateFromDateKey(startDate)} - ${formatThaiDateFromDateKey(endDate)}`
+        : startDate
+          ? `ตั้งแต่ ${formatThaiDateFromDateKey(startDate)}`
+          : endDate
+            ? `ถึง ${formatThaiDateFromDateKey(endDate)}`
+            : 'ทั้งหมดในระบบ';
+
+    const recipientMap = new Map<string, WeeklyProfitShareRecipientTotal>();
+    let sumRev = 0;
+    let sumStock = 0;
+    let sumBag = 0;
+    let sumNet = 0;
+
+    const stores: WeeklyProfitShareStoreEntry[] = effectiveShareRules.map(
+      (rule) => {
+        const paidOrders = (shopOrders || []).filter(
+          (o) =>
+            o.storeId === rule.storeId &&
+            o.status === 'paid' &&
+            isIsoInDateRange(o.paidAt || o.createdAt, startDate, endDate)
+        );
+        const stockPurchases = (stockLogs || []).filter(
+          (l) =>
+            l.storeId === rule.storeId &&
+            isIsoInDateRange(l.createdAt, startDate, endDate)
+        );
+        const manualBags = (bagLogs || []).filter(
+          (b) =>
+            b.storeId === rule.storeId &&
+            isDateKeyInRange(b.dateKey, startDate, endDate)
+        );
+
+        const posRevenue = paidOrders.reduce(
+          (s, o) => s + splitShopOrderRevenue(o).posStoreRevenue,
+          0
+        );
+        const stockCost = stockPurchases.reduce(
+          (s, l) => s + Number(l.grandTotal || 0),
+          0
+        );
+        const posBagCount = paidOrders.reduce(
+          (s, o) => s + Number(o.bagCount || 0),
+          0
+        );
+        const posBagCost = paidOrders.reduce(
+          (s, o) =>
+            s +
+            Number(
+              o.bagCost !== undefined
+                ? o.bagCost
+                : Number(o.bagCount || 0) * BAG_UNIT_PRICE
+            ),
+          0
+        );
+        const manualBagCount = manualBags.reduce(
+          (s, b) => s + Number(b.bagCount || 0),
+          0
+        );
+        const manualBagCost = manualBags.reduce(
+          (s, b) => s + Number(b.totalCost || 0),
+          0
+        );
+
+        const bagCount = posBagCount + manualBagCount;
+        const bagCost = posBagCost + manualBagCost;
+        const totalStoreCost = stockCost + bagCost;
+        const storeNetProfit = posRevenue - totalStoreCost;
+        const recipientsList =
+          rule.recipients.length > 0
+            ? rule.recipients
+            : [{ name: 'Jacky Wang', percent: 100 }];
+        const divisor = recipientsList.length;
+
+        const equalPercents = buildEqualSplitPercents(divisor);
+        const equalAmount = Math.round((storeNetProfit / divisor) * 100) / 100;
+
+        const recipientShares: WeeklyProfitShareRecipientBreakdown[] =
+          rule.isEqualSplit
+            ? recipientsList.map((rec, idx) => ({
+                name: rec.name,
+                percent: equalPercents[idx] ?? 0,
+                amount: equalAmount,
+              }))
+            : recipientsList.map((rec) => {
+                const pct = Math.max(
+                  0,
+                  Math.min(100, Math.round(Number(rec.percent || 0) * 100) / 100)
+                );
+                return {
+                  name: rec.name,
+                  percent: pct,
+                  amount: Math.round(storeNetProfit * (pct / 100) * 100) / 100,
+                };
+              });
+
+        const sharePerPerson = rule.isEqualSplit
+          ? equalAmount
+          : recipientShares[0]?.amount ?? 0;
+
+        sumRev += posRevenue;
+        sumStock += stockCost;
+        sumBag += bagCost;
+        sumNet += storeNetProfit;
+
+        recipientShares.forEach((rs) => {
+          const cur = recipientMap.get(rs.name) || {
+            name: rs.name,
+            totalShare: 0,
+            breakdown: [],
+          };
+          cur.totalShare =
+            Math.round((cur.totalShare + rs.amount) * 100) / 100;
+          cur.breakdown.push({
+            storeId: rule.storeId,
+            storeName: `${rule.storeName} (${rs.percent}%)`,
+            amount: rs.amount,
+          });
+          recipientMap.set(rs.name, cur);
+        });
+
+        return {
+          storeId: rule.storeId,
+          storeName: rule.storeName,
+          posRevenue,
+          stockCost,
+          bagCost,
+          bagCount,
+          totalCost: totalStoreCost,
+          netProfit: storeNetProfit,
+          divisor,
+          sharePerPerson,
+          recipients: recipientShares.map((r) => r.name),
+          isEqualSplit: rule.isEqualSplit,
+          recipientShares,
+        };
+      }
+    );
+
+    const recipientTotals = Array.from(recipientMap.values()).sort(
+      (a, b) => b.totalShare - a.totalShare
+    );
+
+    setShareDraft({
+      startDate,
+      endDate,
+      rangeLabel,
+      stores,
+      recipientTotals,
+      totalPosRevenue: sumRev,
+      totalStockCost: sumStock,
+      totalBagCost: sumBag,
+      totalNetProfit: sumNet,
+    });
+  };
+
+  const handleBagSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const safeCount = Math.max(
+      1,
+      Math.min(10000, Math.floor(Number(bagInputCount) || 0))
+    );
+    const chosenStore = permittedStoreIds.has(bagStoreId)
+      ? bagStoreId
+      : permittedStores[0]?.id || STOCK_STORES[0].id;
+    onAddBagLog(
+      chosenStore,
+      safeCount,
+      bagInputDate || payrollToLocalDateStr(new Date()),
+      bagInputNote.trim()
+    );
+    setBagInputCount(1);
+    setBagInputNote('');
+  };
+
   const datePresets: { key: PnLDatePreset; label: string }[] = [
     { key: 'today', label: 'วันนี้' },
     { key: '7d', label: 'สัปดาห์' },
     { key: 'month', label: 'รายเดือน' },
     { key: 'all', label: 'ทั้งหมด' },
   ];
+
+  const renderProportionalStoreCard = (st: WeeklyProfitShareStoreEntry) => {
+    const posRev = Math.max(0, Number(st.posRevenue || 0));
+    const stockCost = Math.max(0, Number(st.stockCost || 0));
+    const bagCost = Math.max(0, Number(st.bagCost || 0));
+    const totalVolume = Math.max(1, posRev, stockCost + bagCost);
+    const stockPct = Math.min(100, Math.round((stockCost / totalVolume) * 100));
+    const bagPct = Math.min(100 - stockPct, Math.round((bagCost / totalVolume) * 100));
+    const profitPct =
+      st.netProfit > 0
+        ? Math.max(0, 100 - stockPct - bagPct)
+        : 0;
+    const storeDef =
+      allPosStores.find((s) => s.id === st.storeId) || STOCK_STORES[0];
+
+    const displayShares: WeeklyProfitShareRecipientBreakdown[] =
+      Array.isArray(st.recipientShares) && st.recipientShares.length > 0
+        ? st.recipientShares
+        : (() => {
+            const pcts = buildEqualSplitPercents((st.recipients || []).length);
+            return (st.recipients || []).map((name, idx) => ({
+              name,
+              percent: pcts[idx] ?? 0,
+              amount: st.sharePerPerson,
+            }));
+          })();
+    const isCustomRatio = st.isEqualSplit === false;
+
+    return (
+      <div
+        key={st.storeId}
+        className="rounded-3xl bg-[#fffdf8] border-2 border-amber-300/80 p-5 shadow-xs space-y-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-amber-200/70">
+          <div className="flex items-center gap-3">
+            <StoreLogo store={storeDef} sizeClass="w-11 h-11" />
+            <div>
+              <h4 className="text-base font-extrabold text-red-950">
+                {st.storeName}
+              </h4>
+              <p className="text-[11px] font-bold text-stone-500">
+                {isCustomRatio
+                  ? `แบ่งตามอัตราส่วน % (${st.divisor} คน)`
+                  : `หารเท่ากัน ${st.divisor} คน จากกำไรสุทธิ`}
+              </p>
+            </div>
+          </div>
+          <span className="px-3 py-1 rounded-full bg-[#240707] text-amber-300 border border-amber-500/40 text-xs font-extrabold tabular-nums">
+            {isCustomRatio
+              ? `อัตราส่วนกำหนดเอง (${st.divisor} คน)`
+              : `คนละ ${formatMoney(st.sharePerPerson)} ฿`}
+          </span>
+        </div>
+
+        {/* Proportional Horizontal Stacked Bar */}
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between text-[11px] font-bold text-stone-600">
+            <span>สัดส่วนรายได้ vs ต้นทุน (Stock + ถุง)</span>
+            <span className="tabular-nums">
+              กำไร {posRev > 0 ? `${Math.round((st.netProfit / posRev) * 100)}%` : '0%'}
+            </span>
+          </div>
+          <div className="w-full h-3.5 rounded-full bg-stone-200 overflow-hidden flex border border-amber-200">
+            {stockPct > 0 && (
+              <div
+                style={{ width: `${stockPct}%` }}
+                className="bg-red-600 h-full"
+                title={`ต้นทุน Stock: ${formatMoney(stockCost)} ฿`}
+              />
+            )}
+            {bagPct > 0 && (
+              <div
+                style={{ width: `${bagPct}%` }}
+                className="bg-amber-500 h-full"
+                title={`ต้นทุนถุง: ${formatMoney(bagCost)} ฿`}
+              />
+            )}
+            {profitPct > 0 && (
+              <div
+                style={{ width: `${profitPct}%` }}
+                className="bg-emerald-600 h-full"
+                title={`กำไรสุทธิ: ${formatMoney(st.netProfit)} ฿`}
+              />
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-3 text-[10px] font-bold text-stone-500">
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2 h-2 rounded-full bg-red-600" />
+              Stock ({stockPct}%)
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2 h-2 rounded-full bg-amber-500" />
+              ถุง ({bagPct}%)
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2 h-2 rounded-full bg-emerald-600" />
+              กำไรสุทธิ ({profitPct}%)
+            </span>
+          </div>
+        </div>
+
+        {/* Accounting Proportional Statement Lines */}
+        <div className="rounded-2xl bg-amber-50/60 border border-amber-200/80 p-3.5 space-y-1.5 text-xs">
+          <div className="flex justify-between">
+            <span className="font-semibold text-stone-600">รายได้จาก POS:</span>
+            <span className="font-extrabold text-emerald-700 tabular-nums">
+              +{formatMoney(st.posRevenue)} ฿
+            </span>
+          </div>
+          <div className="flex justify-between">
+            <span className="font-semibold text-stone-600">ต้นทุนจาก Stock:</span>
+            <span className="font-extrabold text-red-700 tabular-nums">
+              -{formatMoney(st.stockCost)} ฿
+            </span>
+          </div>
+          <div className="flex justify-between">
+            <span className="font-semibold text-stone-600">
+              ต้นทุนถุง ({st.bagCount} ใบ × {BAG_UNIT_PRICE} ฿):
+            </span>
+            <span className="font-extrabold text-amber-800 tabular-nums">
+              -{formatMoney(st.bagCost)} ฿
+            </span>
+          </div>
+          <div className="flex justify-between pt-1.5 border-t border-amber-300/70">
+            <span className="font-extrabold text-red-950">กำไรสุทธิร้าน:</span>
+            <span
+              className={`font-extrabold text-sm tabular-nums ${
+                st.netProfit >= 0 ? 'text-emerald-700' : 'text-red-700'
+              }`}
+            >
+              {formatMoney(st.netProfit)} ฿
+            </span>
+          </div>
+        </div>
+
+        {/* Recipients Breakdown */}
+        <div className="space-y-1.5">
+          <p className="text-[11px] font-extrabold text-red-950 flex items-center gap-1.5">
+            <Users className="w-3.5 h-3.5 text-amber-600" />
+            <span>ผู้รับส่วนแบ่ง ({displayShares.length} คน):</span>
+          </p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+            {displayShares.map((rs) => (
+              <div
+                key={rs.name}
+                className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white border border-amber-200 text-xs"
+              >
+                <div className="min-w-0 flex items-center gap-1.5">
+                  <span className="font-bold text-stone-800 truncate">
+                    {rs.name}
+                  </span>
+                  <span className="px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-900 font-extrabold text-[10px] tabular-nums shrink-0">
+                    {rs.percent}%
+                  </span>
+                </div>
+                <span
+                  className={`font-extrabold tabular-nums shrink-0 ${
+                    rs.amount >= 0 ? 'text-emerald-700' : 'text-red-700'
+                  }`}
+                >
+                  {formatMoney(rs.amount)} ฿
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  };
 
   return (
     <section className="w-full px-4 sm:px-6 lg:px-8 py-6">
@@ -317,7 +1268,7 @@ export const PnLView: React.FC<PnLViewProps> = ({
             </h2>
           </div>
 
-          <nav className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-1 gap-2">
+          <nav className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2">
             <button
               type="button"
               onClick={() => setActiveTab('overview')}
@@ -335,7 +1286,7 @@ export const PnLView: React.FC<PnLViewProps> = ({
                   ภาพรวมงบกำไรขาดทุน
                 </p>
                 <p className="text-[11px] opacity-80 truncate mt-0.5">
-                  สรุปรายได้ · ต้นทุน · กำไรสุทธิ
+                  รายได้ · ต้นทุน Stock · ต้นทุนถุง
                 </p>
               </div>
             </button>
@@ -399,6 +1350,35 @@ export const PnLView: React.FC<PnLViewProps> = ({
                 </span>
               </div>
             </button>
+
+            {isFullAdmin && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('weekly_share')}
+                className={`w-full text-left px-3.5 py-3 rounded-2xl border transition-all flex items-center justify-between gap-2 cursor-pointer ${
+                  activeTab === 'weekly_share'
+                    ? 'bg-gradient-to-r from-red-800 to-amber-700 border-amber-300 text-amber-100 shadow-md'
+                    : 'bg-[#380b0b] border-amber-500/35 text-amber-200 hover:bg-red-900/70'
+                }`}
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-black/25 flex items-center justify-center shrink-0">
+                    <PieChart className="w-4 h-4 text-amber-300" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-sm font-extrabold leading-tight">
+                      สรุปงบกำไรขาดทุนรอบรายสัปดาห์ &amp; ส่วนแบ่งรายได้
+                    </p>
+                    <p className="text-[11px] opacity-80 truncate mt-0.5">
+                      ตั้งค่าอัตราส่วน &amp; รายชื่อ · Admin เท่านั้น
+                    </p>
+                  </div>
+                </div>
+                <span className="px-2 py-0.5 rounded-full bg-amber-400 text-red-950 text-[10px] font-extrabold shrink-0 tabular-nums">
+                  {(weeklyProfitShares || []).length}
+                </span>
+              </button>
+            )}
           </nav>
 
           {/* Pending Delete Approval Notification Menu inside Sidebar */}
@@ -444,14 +1424,18 @@ export const PnLView: React.FC<PnLViewProps> = ({
                   'POS Sale — ประวัติบิลที่รับชำระเงินแล้ว (POS)'}
                 {activeTab === 'bill_stock' &&
                   'Bill Stock — ประวัติการซื้อของ Stock & แจ้งเตือนอนุมัติลบบิล'}
+                {activeTab === 'weekly_share' &&
+                  'สรุปงบกำไรขาดทุนรอบรายสัปดาห์ & ส่วนแบ่งรายได้'}
               </h1>
               <p className="text-sm text-stone-600 mt-0.5">
                 {activeTab === 'overview' &&
-                  'สรุปยอดขายของ POS และต้นทุน Stock แต่ละร้านพร้อมกำไรขาดทุนสุทธิ'}
+                  'สรุปยอดขายของ POS หักต้นทุน Stock และต้นทุนถุง (ใบละ 200 ฿) แยกรายร้าน'}
                 {activeTab === 'pos_sale' &&
-                  'เลือกกรองรายชื่อลูกค้า/พนักงาน เลือกช่วงวันที่ วันนี้ สัปดาห์ รายเดือน ทั้งหมด แก้ไขหรือลบบิลได้'}
+                  'เลือกกรองรายชื่อลูกค้า/พนักงาน เลือกช่วงวันที่ แก้ไขหรือลบบิลได้'}
                 {activeTab === 'bill_stock' &&
                   'ตรวจสอบประวัติซื้อ Stock อนุมัติคำขอลบบิล และดูบันทึกการยกเลิก/ลบ Bill Stock ย้อนหลัง'}
+                {activeTab === 'weekly_share' &&
+                  'เลือกช่วงวันที่แล้วกด "คำนวณส่วนแบ่ง" เพื่อตรวจสอบยอดแบ่งตามสัดส่วนแต่ละร้าน ก่อนกดยืนยันยอดบันทึกจริง'}
               </p>
             </div>
             {pendingDeleteStockLogs.length > 0 && activeTab !== 'bill_stock' && (
@@ -491,6 +1475,24 @@ export const PnLView: React.FC<PnLViewProps> = ({
                       {p.label}
                     </button>
                   ))}
+                  {activeTab === 'weekly_share' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => handleSelectWeekBounds('current')}
+                        className="px-3 py-2 rounded-xl bg-red-800/80 hover:bg-red-700 text-amber-200 cursor-pointer"
+                      >
+                        สัปดาห์นี้ (อา.-ส.)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSelectWeekBounds('previous')}
+                        className="px-3 py-2 rounded-xl bg-red-900/70 hover:bg-red-800 text-amber-200 cursor-pointer"
+                      >
+                        สัปดาห์ก่อน (อา.-ส.)
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
 
@@ -524,27 +1526,32 @@ export const PnLView: React.FC<PnLViewProps> = ({
                 />
               </div>
 
-              <div>
-                <label className="block text-[11px] font-bold text-amber-200/80 mb-1">
-                  ร้านค้า
-                </label>
-                <select
-                  value={effectiveStoreFilter}
-                  disabled={allowedStore !== 'all'}
-                  onChange={(e) => setStoreFilter(e.target.value)}
-                  className="bg-[#380b0b] border border-amber-500/40 rounded-xl px-3.5 py-2 text-xs font-bold text-amber-100 focus:outline-none cursor-pointer disabled:opacity-70"
-                >
-                  {allowedStore === 'all' && <option value="all">ทุกร้านค้า</option>}
-                  {(allowedStore === 'all'
-                    ? STOCK_STORES
-                    : STOCK_STORES.filter((s) => s.id === allowedStore)
-                  ).map((st) => (
-                    <option key={st.id} value={st.id}>
-                      {st.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              {activeTab !== 'weekly_share' && (
+                <div>
+                  <label className="block text-[11px] font-bold text-amber-200/80 mb-1">
+                    ร้านค้า
+                  </label>
+                  <select
+                    value={effectiveStoreFilter}
+                    disabled={!canSelectMultipleStores}
+                    onChange={(e) => setStoreFilter(e.target.value)}
+                    className="bg-[#380b0b] border border-amber-500/40 rounded-xl px-3.5 py-2 text-xs font-bold text-amber-100 focus:outline-none cursor-pointer disabled:opacity-70"
+                  >
+                    {canSelectMultipleStores && (
+                      <option value="all">
+                        {allowedStores === 'all'
+                          ? 'ทุกร้านค้า'
+                          : `ทุกร้านที่มีสิทธิ์ (${permittedStores.length} ร้าน)`}
+                      </option>
+                    )}
+                    {permittedStores.map((st) => (
+                      <option key={st.id} value={st.id}>
+                        {st.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               {activeTab === 'overview' && (
                 <div>
@@ -560,7 +1567,7 @@ export const PnLView: React.FC<PnLViewProps> = ({
                   >
                     <option value="all">ทุกประเภท (รายได้ & ต้นทุน)</option>
                     <option value="revenue">เฉพาะรายได้ (POS)</option>
-                    <option value="cost">เฉพาะต้นทุน (Stock)</option>
+                    <option value="cost">เฉพาะต้นทุน (Stock & ถุง)</option>
                   </select>
                 </div>
               )}
@@ -693,44 +1700,125 @@ export const PnLView: React.FC<PnLViewProps> = ({
           {/* ==================== TAB 1: OVERVIEW ==================== */}
           {activeTab === 'overview' && (
             <>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-                <div className="bg-[#fffdf8] rounded-3xl border border-amber-300/70 p-6 shadow-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+                <div className="bg-[#fffdf8] rounded-3xl border border-amber-300/70 p-5 shadow-xs">
                   <p className="text-xs font-bold uppercase tracking-wider text-stone-500">
                     รายได้รวมจากระบบ POS
                   </p>
-                  <p className="text-3xl font-extrabold text-emerald-700 mt-2 tabular-nums">
-                    +{totalRev.toLocaleString('th-TH')} ฿
+                  <p className="text-2xl sm:text-3xl font-extrabold text-emerald-700 mt-2 tabular-nums">
+                    +{formatMoney(totalRev)} ฿
                   </p>
                 </div>
-                <div className="bg-[#fffdf8] rounded-3xl border border-amber-300/70 p-6 shadow-xs">
+                <div className="bg-[#fffdf8] rounded-3xl border border-amber-300/70 p-5 shadow-xs">
                   <p className="text-xs font-bold uppercase tracking-wider text-stone-500">
-                    ต้นทุนวัตถุดิบรวมจากระบบ Stock
+                    ต้นทุนวัตถุดิบ Stock
                   </p>
-                  <p className="text-3xl font-extrabold text-red-700 mt-2 tabular-nums">
-                    -{totalCost.toLocaleString('th-TH')} ฿
+                  <p className="text-2xl sm:text-3xl font-extrabold text-red-700 mt-2 tabular-nums">
+                    -{formatMoney(totalStockCost)} ฿
                   </p>
                 </div>
-                <div className="bg-[#fffdf8] rounded-3xl border border-amber-300/70 p-6 shadow-xs">
+                <div className="bg-[#fffdf8] rounded-3xl border border-amber-300/70 p-5 shadow-xs">
+                  <p className="text-xs font-bold uppercase tracking-wider text-stone-500">
+                    ต้นทุนถุง (ค่าใช้จ่าย · {totalBagCount} ใบ)
+                  </p>
+                  <p className="text-2xl sm:text-3xl font-extrabold text-amber-700 mt-2 tabular-nums">
+                    -{formatMoney(totalBagCost)} ฿
+                  </p>
+                </div>
+                <div className="bg-[#fffdf8] rounded-3xl border border-amber-300/70 p-5 shadow-xs">
                   <p className="text-xs font-bold uppercase tracking-wider text-stone-500">
                     กำไร / ขาดทุนสุทธิ
                   </p>
                   <p
-                    className={`text-3xl font-extrabold mt-2 tabular-nums ${
+                    className={`text-2xl sm:text-3xl font-extrabold mt-2 tabular-nums ${
                       netProfit >= 0 ? 'text-emerald-700' : 'text-red-700'
                     }`}
                   >
-                    {netProfit.toLocaleString('th-TH')} ฿
+                    {formatMoney(netProfit)} ฿
                   </p>
                 </div>
+              </div>
+
+              {/* Dedicated Member Revenue Section (Excluded from Store POS & Quest) */}
+              <div className="bg-[#fffdf8] rounded-3xl border border-amber-300/80 p-6 shadow-xs space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-10 h-10 rounded-2xl bg-red-950 text-amber-300 flex items-center justify-center shrink-0 border border-amber-500/40">
+                      <Crown className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h3 className="text-base sm:text-lg font-extrabold text-red-950">
+                        สรุปยอด Member (แยกจากยอด POS ร้าน &amp; ระบบ Quest)
+                      </h3>
+                      <p className="text-xs text-stone-500">
+                        รายการ Member ใหม่ (30,000 ฿) และ ต่ออายุ Member (20,000 ฿) จะไม่ถูกนับรวมในยอดรายได้ POS ของร้านและไม่ถูกนับใน Quest
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div className="rounded-2xl border border-amber-200 bg-amber-50/50 p-4">
+                    <div className="flex items-center justify-between text-xs font-bold text-stone-600">
+                      <span>Member ใหม่ (30,000 ฿)</span>
+                      <span className="tabular-nums text-amber-800">
+                        {totalMemberNewCount.toLocaleString('th-TH')} รายการ
+                      </span>
+                    </div>
+                    <p className="text-2xl font-extrabold text-amber-800 mt-1.5 tabular-nums">
+                      +{formatMoney(totalMemberNewRev)} ฿
+                    </p>
+                  </div>
+
+                  <div className="rounded-2xl border border-amber-200 bg-amber-50/50 p-4">
+                    <div className="flex items-center justify-between text-xs font-bold text-stone-600">
+                      <span>ต่ออายุ Member (20,000 ฿)</span>
+                      <span className="tabular-nums text-red-900">
+                        {totalMemberRenewCount.toLocaleString('th-TH')} รายการ
+                      </span>
+                    </div>
+                    <p className="text-2xl font-extrabold text-red-900 mt-1.5 tabular-nums">
+                      +{formatMoney(totalMemberRenewRev)} ฿
+                    </p>
+                  </div>
+
+                  <div className="rounded-2xl border border-amber-400/70 bg-gradient-to-br from-red-950 to-red-900 text-amber-50 p-4">
+                    <div className="flex items-center justify-between text-xs font-bold text-amber-200/90">
+                      <span>รวมยอด Member</span>
+                      <span className="tabular-nums">
+                        {(totalMemberNewCount + totalMemberRenewCount).toLocaleString('th-TH')} รายการรวม
+                      </span>
+                    </div>
+                    <p className="text-2xl font-extrabold text-amber-300 mt-1.5 tabular-nums">
+                      +{formatMoney(totalMemberRev)} ฿
+                    </p>
+                  </div>
+                </div>
+
+                {storeStats.some((r) => r.memberTotalRev > 0) && (
+                  <div className="pt-2 border-t border-amber-200/70 flex flex-wrap items-center gap-2 text-xs">
+                    <span className="font-bold text-stone-500">แยกตามจุดรับบิล:</span>
+                    {storeStats
+                      .filter((r) => r.memberTotalRev > 0)
+                      .map((r) => (
+                        <span
+                          key={`member-store-${r.store.id}`}
+                          className="px-2.5 py-1 rounded-lg bg-amber-100/70 border border-amber-200 text-red-950 font-bold tabular-nums"
+                        >
+                          {r.store.name}: ใหม่ {r.memberNewCount} · ต่ออายุ {r.memberRenewCount} (+{formatMoney(r.memberTotalRev)} ฿)
+                        </span>
+                      ))}
+                  </div>
+                )}
               </div>
 
               <div className="bg-[#fffdf8] rounded-3xl border border-amber-300/70 p-6 shadow-xs space-y-4">
                 <div>
                   <h3 className="text-lg font-extrabold text-red-950">
-                    ยอดขายของ POS และ Stock แต่ละร้าน
+                    ยอดขายของ POS, ต้นทุน Stock และค่าถุงแต่ละร้าน
                   </h3>
                   <p className="text-xs text-stone-500">
-                    สรุปรายได้จากการรับชำระเงินในระบบ POS และต้นทุนซื้อวัตถุดิบจากระบบ Stock แยกรายร้าน
+                    สรุปรายได้จากการรับชำระเงินใน POS หักด้วยต้นทุน Stock และค่าใช้จ่ายถุง (ใบละ {BAG_UNIT_PRICE} ฿) แยกรายร้าน
                   </p>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
@@ -754,13 +1842,21 @@ export const PnLView: React.FC<PnLViewProps> = ({
                         <div className="flex justify-between">
                           <span className="text-stone-500">ยอดขาย POS:</span>
                           <span className="font-extrabold text-emerald-700 tabular-nums">
-                            +{row.rev.toLocaleString('th-TH')} ฿
+                            +{formatMoney(row.rev)} ฿
                           </span>
                         </div>
                         <div className="flex justify-between">
                           <span className="text-stone-500">ยอดซื้อ Stock:</span>
                           <span className="font-extrabold text-red-700 tabular-nums">
-                            -{row.cost.toLocaleString('th-TH')} ฿
+                            -{formatMoney(row.stockCost)} ฿
+                          </span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-stone-500">
+                            ต้นทุนถุง ({row.bagCount} ใบ):
+                          </span>
+                          <span className="font-extrabold text-amber-800 tabular-nums">
+                            -{formatMoney(row.bagCost)} ฿
                           </span>
                         </div>
                         <div className="flex justify-between pt-1 border-t border-amber-200/60">
@@ -770,7 +1866,7 @@ export const PnLView: React.FC<PnLViewProps> = ({
                               row.profit >= 0 ? 'text-red-950' : 'text-red-700'
                             }`}
                           >
-                            {row.profit.toLocaleString('th-TH')} ฿
+                            {formatMoney(row.profit)} ฿
                           </span>
                         </div>
                       </div>
@@ -790,8 +1886,8 @@ export const PnLView: React.FC<PnLViewProps> = ({
                         <th className="py-3 px-3">ร้านค้า</th>
                         <th className="py-3 px-3 text-right">จำนวนบิลขาย</th>
                         <th className="py-3 px-3 text-right">รายได้ (POS)</th>
-                        <th className="py-3 px-3 text-right">จำนวนเบิกซื้อ</th>
                         <th className="py-3 px-3 text-right">ต้นทุน (Stock)</th>
+                        <th className="py-3 px-3 text-right">ต้นทุนถุง (ค่าใช้จ่าย)</th>
                         <th className="py-3 px-3 text-right">กำไร / ขาดทุนสุทธิ</th>
                       </tr>
                     </thead>
@@ -808,26 +1904,210 @@ export const PnLView: React.FC<PnLViewProps> = ({
                             {row.paidOrdersCount} บิล
                           </td>
                           <td className="py-3.5 px-3 text-right font-extrabold text-emerald-700 tabular-nums">
-                            +{row.rev.toLocaleString('th-TH')} ฿
-                          </td>
-                          <td className="py-3.5 px-3 text-right text-stone-600 font-semibold tabular-nums">
-                            {row.stockPurchasesCount} ครั้ง
+                            +{formatMoney(row.rev)} ฿
                           </td>
                           <td className="py-3.5 px-3 text-right font-extrabold text-red-700 tabular-nums">
-                            -{row.cost.toLocaleString('th-TH')} ฿
+                            -{formatMoney(row.stockCost)} ฿
+                          </td>
+                          <td className="py-3.5 px-3 text-right font-extrabold text-amber-800 tabular-nums">
+                            -{formatMoney(row.bagCost)} ฿{' '}
+                            <span className="text-[11px] font-semibold text-stone-400">
+                              ({row.bagCount} ใบ)
+                            </span>
                           </td>
                           <td
                             className={`py-3.5 px-3 text-right font-extrabold tabular-nums ${
                               row.profit >= 0 ? 'text-red-950' : 'text-red-700'
                             }`}
                           >
-                            {row.profit.toLocaleString('th-TH')} ฿
+                            {formatMoney(row.profit)} ฿
                           </td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
+              </div>
+
+              {/* Standalone Bag Expense Entry & History */}
+              <div className="bg-[#fffdf8] rounded-3xl border border-amber-300/70 p-6 shadow-xs space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-2xl bg-red-800 text-amber-300 border border-amber-400/40 flex items-center justify-center shrink-0">
+                      <ShoppingBag className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h3 className="font-extrabold text-base text-red-950">
+                        บันทึกค่าใช้จ่ายถุงเพิ่มเติม (ราคา {BAG_UNIT_PRICE} ฿ / ใบ)
+                      </h3>
+                      <p className="text-xs text-stone-500">
+                        เลือกร้านค้าและจำนวนถุงเพื่อบันทึกเป็นต้นทุนค่าใช้จ่ายในงบกำไรขาดทุน (รวมอัตโนมัติกับถุงที่เลือกในบิล POS)
+                      </p>
+                    </div>
+                  </div>
+                  <span className="px-3.5 py-1.5 rounded-full bg-amber-100 text-amber-950 border border-amber-300 text-xs font-extrabold tabular-nums">
+                    ต้นทุนถุงรวมช่วงนี้: -{formatMoney(totalBagCost)} ฿ ({totalBagCount} ใบ)
+                  </span>
+                </div>
+
+                <form
+                  onSubmit={handleBagSubmit}
+                  className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end bg-amber-50/60 border border-amber-200 rounded-2xl p-4"
+                >
+                  <div className="sm:col-span-3">
+                    <label className="block text-[11px] font-bold text-red-950 mb-1">
+                      ร้านค้า
+                    </label>
+                    <select
+                      value={
+                        permittedStoreIds.has(bagStoreId)
+                          ? bagStoreId
+                          : permittedStores[0]?.id || ''
+                      }
+                      disabled={!canSelectMultipleStores}
+                      onChange={(e) => setBagStoreId(e.target.value)}
+                      className="w-full rounded-xl border border-amber-300 bg-white px-3 py-2 text-xs font-bold text-stone-800 disabled:opacity-70"
+                    >
+                      {permittedStores.map((st) => (
+                        <option key={st.id} value={st.id}>
+                          {st.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="sm:col-span-3">
+                    <label className="block text-[11px] font-bold text-red-950 mb-1">
+                      จำนวนถุง ({BAG_UNIT_PRICE} ฿/ใบ)
+                    </label>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setBagInputCount((c) => Math.max(1, c - 1))
+                        }
+                        className="w-8 h-8 rounded-lg bg-white border border-amber-300 font-extrabold text-xs cursor-pointer"
+                      >
+                        -
+                      </button>
+                      <input
+                        type="number"
+                        min="1"
+                        max="10000"
+                        required
+                        value={bagInputCount}
+                        onChange={(e) =>
+                          setBagInputCount(
+                            Math.max(
+                              1,
+                              Math.min(10000, Math.floor(Number(e.target.value) || 1))
+                            )
+                          )
+                        }
+                        className="w-full text-center rounded-lg border border-amber-300 bg-white px-2 py-1.5 text-xs font-extrabold text-red-950 tabular-nums"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setBagInputCount((c) => Math.min(10000, c + 1))
+                        }
+                        className="w-8 h-8 rounded-lg bg-red-800 text-amber-200 font-extrabold text-xs cursor-pointer"
+                      >
+                        +
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="block text-[11px] font-bold text-red-950 mb-1">
+                      วันที่ลงบัญชี
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      value={bagInputDate}
+                      onChange={(e) => setBagInputDate(e.target.value)}
+                      className="w-full rounded-xl border border-amber-300 bg-white px-2.5 py-2 text-xs font-bold text-stone-800"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="block text-[11px] font-bold text-red-950 mb-1">
+                      หมายเหตุ
+                    </label>
+                    <input
+                      type="text"
+                      value={bagInputNote}
+                      onChange={(e) => setBagInputNote(e.target.value)}
+                      placeholder="เช่น เบิกถุงเพิ่ม..."
+                      className="w-full rounded-xl border border-amber-300 bg-white px-3 py-2 text-xs font-semibold text-stone-800"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <button
+                      type="submit"
+                      className="w-full py-2.5 px-3 rounded-xl bg-red-800 hover:bg-red-900 text-amber-200 border border-amber-400/50 text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>
+                        บันทึก (-{formatMoney(bagInputCount * BAG_UNIT_PRICE)} ฿)
+                      </span>
+                    </button>
+                  </div>
+                </form>
+
+                {filteredBagLogs.length > 0 && (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-amber-200 text-xs font-bold uppercase text-stone-400">
+                          <th className="py-2 px-2">วันที่</th>
+                          <th className="py-2 px-2">ร้านค้า</th>
+                          <th className="py-2 px-2">ผู้บันทึก</th>
+                          <th className="py-2 px-2">หมายเหตุ</th>
+                          <th className="py-2 px-2 text-right">จำนวนถุง</th>
+                          <th className="py-2 px-2 text-right">ต้นทุนค่าถุง</th>
+                          <th className="py-2 px-2 text-right">จัดการ</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-amber-100 text-xs">
+                        {filteredBagLogs.map((b) => (
+                          <tr key={b.id} className="hover:bg-amber-50/40">
+                            <td className="py-2.5 px-2 text-stone-600 font-semibold whitespace-nowrap">
+                              {formatThaiDateFromDateKey(b.dateKey)}
+                            </td>
+                            <td className="py-2.5 px-2 font-bold text-red-950">
+                              {b.storeName}
+                            </td>
+                            <td className="py-2.5 px-2 text-stone-700">
+                              {b.recordedBy}
+                            </td>
+                            <td className="py-2.5 px-2 text-stone-500">
+                              {b.note || '—'}
+                            </td>
+                            <td className="py-2.5 px-2 text-right font-bold tabular-nums">
+                              {b.bagCount} ใบ
+                            </td>
+                            <td className="py-2.5 px-2 text-right font-extrabold text-amber-800 tabular-nums">
+                              -{formatMoney(b.totalCost)} ฿
+                            </td>
+                            <td className="py-2.5 px-2 text-right">
+                              <button
+                                type="button"
+                                onClick={() => onDeleteBagLog(b.id)}
+                                className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>ลบ</span>
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
             </>
           )}
@@ -845,11 +2125,20 @@ export const PnLView: React.FC<PnLViewProps> = ({
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="px-3.5 py-1.5 rounded-full bg-rose-50 text-rose-700 text-xs font-extrabold">
-                    ส่วนลดรวม: -{totalPosDiscounts.toLocaleString('th-TH')} ฿
+                  <span className="px-3 py-1.5 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 text-xs font-extrabold tabular-nums">
+                    ต้นทุนถุงจาก POS: -{formatMoney(totalPosBagCost)} ฿
                   </span>
-                  <span className="px-3.5 py-1.5 rounded-full bg-emerald-50 text-emerald-700 text-xs font-extrabold">
-                    ยอดขายรวม: {totalPosSales.toLocaleString('th-TH')} ฿
+                  <span className="px-3 py-1.5 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 text-xs font-extrabold tabular-nums">
+                    ส่วนลดรวม: -{formatMoney(totalPosDiscounts)} ฿
+                  </span>
+                  <span className="px-3 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-extrabold tabular-nums">
+                    ยอดขาย POS ร้าน: {formatMoney(totalPosStoreOnlySales)} ฿
+                  </span>
+                  <span className="px-3 py-1.5 rounded-lg bg-red-950 text-amber-200 border border-amber-500/40 text-xs font-extrabold tabular-nums">
+                    ยอด Member แยก: {formatMoney(totalPosMemberSales)} ฿
+                  </span>
+                  <span className="px-3 py-1.5 rounded-lg bg-stone-100 text-stone-800 border border-stone-200 text-xs font-extrabold tabular-nums">
+                    รวมยอดบิลทั้งหมด: {formatMoney(totalPosSales)} ฿
                   </span>
                 </div>
               </div>
@@ -862,7 +2151,7 @@ export const PnLView: React.FC<PnLViewProps> = ({
                       <th className="py-2.5 px-2">ร้านค้า</th>
                       <th className="py-2.5 px-2">ลูกค้า</th>
                       <th className="py-2.5 px-2">พนักงานรับบิล</th>
-                      <th className="py-2.5 px-2">รายการ</th>
+                      <th className="py-2.5 px-2">รายการ & ถุง</th>
                       <th className="py-2.5 px-2 text-right">ส่วนลด</th>
                       <th className="py-2.5 px-2 text-right">ยอดชำระสุทธิ</th>
                       <th className="py-2.5 px-2 text-right">จัดการ</th>
@@ -876,54 +2165,82 @@ export const PnLView: React.FC<PnLViewProps> = ({
                         </td>
                       </tr>
                     ) : (
-                      filteredPaidBills.map((b) => (
-                        <tr key={b.id} className="hover:bg-slate-50">
-                          <td className="py-2.5 px-2 font-bold text-slate-900 whitespace-nowrap">
-                            {b.billNo}{' '}
-                            <span className="text-slate-400 font-normal">
-                              ({b.createdTime || ''})
-                            </span>
-                          </td>
-                          <td className="py-2.5 px-2 font-semibold text-slate-700">
-                            {b.storeName}
-                          </td>
-                          <td className="py-2.5 px-2 font-bold text-slate-900">
-                            {b.customerName}
-                          </td>
-                          <td className="py-2.5 px-2 text-slate-600 font-semibold">
-                            {b.staffName || '—'}
-                          </td>
-                          <td className="py-2.5 px-2 text-slate-600 max-w-xs">
-                            {(b.items || []).map((i) => `${i.name} ×${i.qty}`).join(', ')}
-                          </td>
-                          <td className="py-2.5 px-2 text-right text-rose-600 font-bold whitespace-nowrap">
-                            -{Number(b.discountAmount || 0).toLocaleString('th-TH')} ฿
-                          </td>
-                          <td className="py-2.5 px-2 text-right font-extrabold text-emerald-700 whitespace-nowrap">
-                            {Number(b.grandTotal || 0).toLocaleString('th-TH')} ฿
-                          </td>
-                          <td className="py-2.5 px-2 text-right">
-                            <div className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">
-                              <button
-                                type="button"
-                                onClick={() => onEditShopOrder(b.id)}
-                                className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-bold text-slate-700 cursor-pointer"
-                              >
-                                แก้ไขบิล
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteBill(b)}
-                                className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 font-bold text-rose-600 inline-flex items-center gap-1 cursor-pointer"
-                                title="ลบบิล"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                                <span>ลบบิล</span>
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      ))
+                      filteredPaidBills.map((b) => {
+                        const ordBagCount = Number(b.bagCount || 0);
+                        const ordBagCost = Number(
+                          b.bagCost !== undefined
+                            ? b.bagCost
+                            : ordBagCount * BAG_UNIT_PRICE
+                        );
+                        const billSplit = splitShopOrderRevenue(b);
+                        return (
+                          <tr key={b.id} className="hover:bg-slate-50">
+                            <td className="py-2.5 px-2 font-bold text-slate-900 whitespace-nowrap">
+                              {b.billNo}{' '}
+                              <span className="text-slate-400 font-normal">
+                                ({b.createdTime || ''})
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-2 font-semibold text-slate-700">
+                              {b.storeName}
+                            </td>
+                            <td className="py-2.5 px-2 font-bold text-slate-900">
+                              {b.customerName}
+                            </td>
+                            <td className="py-2.5 px-2 text-slate-600 font-semibold">
+                              {b.staffName || '—'}
+                            </td>
+                            <td className="py-2.5 px-2 text-slate-600 max-w-xs">
+                              <div>
+                                {(b.items || [])
+                                  .map((i) => `${i.name} ×${i.qty}`)
+                                  .join(', ')}
+                              </div>
+                              {ordBagCount > 0 && (
+                                <span className="inline-block mt-1 mr-1 px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 font-bold text-[10px]">
+                                  ถุง (ใบละ {BAG_UNIT_PRICE}) × {ordBagCount} ใบ (+{formatMoney(ordBagCost)} ฿ ในบิล · ต้นทุนร้าน -{formatMoney(ordBagCost)} ฿)
+                                </span>
+                              )}
+                              {billSplit.memberTotalRevenue > 0 && (
+                                <span className="inline-block mt-1 px-2 py-0.5 rounded-md bg-red-950 text-amber-200 font-bold text-[10px] tabular-nums">
+                                  Member แยกบัญชี +{formatMoney(billSplit.memberTotalRevenue)} ฿ (ไม่รวมยอด POS ร้าน &amp; Quest)
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-2 text-right text-rose-600 font-bold whitespace-nowrap tabular-nums">
+                              -{formatMoney(Number(b.discountAmount || 0))} ฿
+                            </td>
+                            <td className="py-2.5 px-2 text-right font-extrabold text-emerald-700 whitespace-nowrap tabular-nums">
+                              <div>{formatMoney(Number(b.grandTotal || 0))} ฿</div>
+                              {billSplit.memberTotalRevenue > 0 && (
+                                <div className="text-[10px] font-semibold text-stone-500">
+                                  POS ร้าน {formatMoney(billSplit.posStoreRevenue)} ฿ · Member {formatMoney(billSplit.memberTotalRevenue)} ฿
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-2 text-right">
+                              <div className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() => onEditShopOrder(b.id)}
+                                  className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-bold text-slate-700 cursor-pointer"
+                                >
+                                  แก้ไขบิล
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteBill(b)}
+                                  className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 font-bold text-rose-600 inline-flex items-center gap-1 cursor-pointer"
+                                  title="ลบบิล"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <span>ลบบิล</span>
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })
                     )}
                   </tbody>
                 </table>
@@ -978,7 +2295,7 @@ export const PnLView: React.FC<PnLViewProps> = ({
                               ผู้เบิกซื้อ: <strong>{log.requester}</strong> · จำนวน{' '}
                               <strong>{log.totalPieces} ชิ้น</strong> · ยอดสุทธิ{' '}
                               <strong className="text-rose-700">
-                                {Number(log.grandTotal || 0).toLocaleString('th-TH')} ฿
+                                {formatMoney(Number(log.grandTotal || 0))} ฿
                               </strong>
                             </div>
                           </div>
@@ -1028,7 +2345,7 @@ export const PnLView: React.FC<PnLViewProps> = ({
                       </p>
                     </div>
                     <span className="px-3.5 py-1.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-xs font-extrabold">
-                      ยอดซื้อ Stock รวม: {totalStockSpend.toLocaleString('th-TH')} ฿
+                      ยอดซื้อ Stock รวม: {formatMoney(totalStockSpend)} ฿
                     </span>
                   </div>
 
@@ -1075,7 +2392,7 @@ export const PnLView: React.FC<PnLViewProps> = ({
                               </td>
                               <td className="py-2.5 px-2 text-right font-extrabold text-amber-700 whitespace-nowrap">
                                 <div>
-                                  {Number(log.grandTotal || 0).toLocaleString('th-TH')} ฿
+                                  {formatMoney(Number(log.grandTotal || 0))} ฿
                                 </div>
                                 {(() => {
                                   const itemsSub = (log.items || []).reduce(
@@ -1095,7 +2412,7 @@ export const PnLView: React.FC<PnLViewProps> = ({
                                   if (taxDiff > 0) {
                                     return (
                                       <span className="block text-[10px] font-bold text-slate-500">
-                                        ภาษี 5% (+{taxDiff.toLocaleString('th-TH')} ฿)
+                                        ภาษี 5% (+{formatMoney(taxDiff)} ฿)
                                       </span>
                                     );
                                   }
@@ -1204,7 +2521,7 @@ export const PnLView: React.FC<PnLViewProps> = ({
                             </td>
                             <td className="py-2.5 px-2 text-right font-bold text-slate-800 whitespace-nowrap">
                               {d.totalPieces} ชิ้น ·{' '}
-                              {Number(d.grandTotal || 0).toLocaleString('th-TH')} ฿
+                              {formatMoney(Number(d.grandTotal || 0))} ฿
                             </td>
                             <td className="py-2.5 px-2">
                               <span className="inline-flex items-center px-3 py-1 rounded-full bg-rose-100 text-rose-800 font-extrabold text-[11px]">
@@ -1218,6 +2535,785 @@ export const PnLView: React.FC<PnLViewProps> = ({
                   </table>
                 </div>
               </div>
+            </div>
+          )}
+
+          {/* ==================== TAB 4: WEEKLY PROFIT SHARE (ADMIN ONLY) ==================== */}
+          {activeTab === 'weekly_share' && isFullAdmin && (
+            <div className="space-y-6">
+              {/* Control Card: Configure Rules, Quick Add POS Store & Calculate Button */}
+              <div className="bg-[#fffdf8] rounded-3xl border-2 border-amber-400/75 p-6 shadow-xs space-y-4">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <CalendarRange className="w-5 h-5 text-red-800" />
+                      <h2 className="text-lg font-extrabold text-red-950">
+                        สรุปงบกำไรขาดทุนรอบรายสัปดาห์ &amp; ส่วนแบ่งรายได้ ({effectiveShareRules.length} ร้าน)
+                      </h2>
+                    </div>
+                    <p className="text-xs text-stone-600">
+                      ช่วงวันที่ที่เลือก:{' '}
+                      <strong className="text-red-900">
+                        {startDate && endDate
+                          ? `${formatThaiDateFromDateKey(startDate)} - ${formatThaiDateFromDateKey(endDate)}`
+                          : startDate
+                            ? `ตั้งแต่ ${formatThaiDateFromDateKey(startDate)}`
+                            : endDate
+                              ? `ถึง ${formatThaiDateFromDateKey(endDate)}`
+                              : 'ทั้งหมดในระบบ'}
+                      </strong>{' '}
+                      · เพิ่มร้านจากใน POS ตั้งค่าอัตราส่วนแบ่ง (%) และเลือกผู้รับเงินจากรายชื่อในระบบได้
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (showRuleEditor) {
+                          setShowRuleEditor(false);
+                        } else {
+                          openRuleEditor();
+                        }
+                      }}
+                      className={`px-4 py-3 rounded-2xl border text-xs sm:text-sm font-extrabold flex items-center gap-2 cursor-pointer transition-all ${
+                        showRuleEditor
+                          ? 'bg-[#240707] text-amber-300 border-amber-400'
+                          : 'bg-amber-50 hover:bg-amber-100 text-red-950 border-amber-400'
+                      }`}
+                    >
+                      <Settings2 className="w-4 h-4" />
+                      <span>
+                        {showRuleEditor
+                          ? 'ปิดหน้าตั้งค่าส่วนแบ่ง'
+                          : 'ตั้งค่าอัตราส่วนแบ่ง & รายชื่อ'}
+                      </span>
+                    </button>
+                    {shareDraft && (
+                      <button
+                        type="button"
+                        onClick={() => setShareDraft(null)}
+                        className="px-4 py-3 rounded-2xl bg-stone-100 hover:bg-stone-200 text-stone-700 text-xs font-bold cursor-pointer"
+                      >
+                        ล้างตัวอย่าง
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleCalculateWeeklySharePreview}
+                      className="px-6 py-3 rounded-2xl bg-gradient-to-r from-red-800 via-red-700 to-red-800 hover:from-red-700 hover:to-red-600 text-amber-100 border border-amber-400/60 text-sm font-extrabold flex items-center gap-2 shadow-md cursor-pointer"
+                    >
+                      <Calculator className="w-4 h-4 text-amber-300" />
+                      <span>คำนวณส่วนแบ่ง</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Active POS Stores Bar + Quick Add POS Store */}
+                <div className="pt-3.5 border-t border-amber-200/80 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] font-extrabold text-red-950 mr-1">
+                      ร้านค้าจาก POS ที่คำนวณอยู่:
+                    </span>
+                    {effectiveShareRules.map((r) => {
+                      const sDef =
+                        allPosStores.find((s) => s.id === r.storeId) ||
+                        STOCK_STORES[0];
+                      return (
+                        <span
+                          key={r.storeId}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-amber-50 border border-amber-300 text-xs font-extrabold text-red-950"
+                        >
+                          <StoreLogo store={sDef} sizeClass="w-4 h-4" />
+                          <span>{r.storeName}</span>
+                          <span className="text-[10px] font-bold text-stone-500">
+                            ({r.recipients.length} คน)
+                          </span>
+                        </span>
+                      );
+                    })}
+                  </div>
+
+                  {allPosStores.some(
+                    (s) => !effectiveShareRules.some((r) => r.storeId === s.id)
+                  ) && (
+                    <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">
+                      <select
+                        value={quickAddPosStoreId}
+                        onChange={(e) => setQuickAddPosStoreId(e.target.value)}
+                        className="rounded-xl border border-amber-300 bg-white px-3 py-2 text-xs font-bold text-red-950"
+                      >
+                        <option value="">
+                          -- เลือกร้านจากใน POS เพื่อเพิ่ม (
+                          {
+                            allPosStores.filter(
+                              (s) =>
+                                !effectiveShareRules.some(
+                                  (r) => r.storeId === s.id
+                                )
+                            ).length
+                          }
+                          ) --
+                        </option>
+                        {allPosStores
+                          .filter(
+                            (s) =>
+                              !effectiveShareRules.some(
+                                (r) => r.storeId === s.id
+                              )
+                          )
+                          .map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.name}
+                            </option>
+                          ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={!quickAddPosStoreId}
+                        onClick={() => handleQuickAddPosStore(quickAddPosStoreId)}
+                        className="px-3.5 py-2 rounded-xl bg-red-800 hover:bg-red-900 disabled:opacity-40 disabled:cursor-not-allowed text-amber-200 border border-amber-400/50 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>เพิ่มร้านจาก POS</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Editable Profit-Share Ratio & System Recipient Configurator */}
+              {showRuleEditor && (
+                <div className="rounded-3xl bg-[#240707] text-amber-50 border-2 border-amber-500/60 p-6 shadow-xl space-y-5">
+                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-4 border-b border-amber-500/35">
+                    <div>
+                      <h3 className="text-lg font-extrabold text-amber-300 flex items-center gap-2">
+                        <Settings2 className="w-5 h-5" />
+                        <span>
+                          ตั้งค่าอัตราส่วนแบ่งกำไรขาดทุน &amp; รายชื่อผู้รับเงินส่วนแบ่ง
+                        </span>
+                      </h3>
+                      <p className="text-xs text-amber-100/75 mt-0.5">
+                        เพิ่มร้านค้าจากใน POS เลือกรูปแบบหารเท่ากันหรือกำหนด % เอง (รวม 100%) และเลือกผู้รับเงินจากรายชื่อพนักงานในระบบเท่านั้น
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDraftShareRules(getDefaultWeeklyShareRuleConfigs());
+                          setRuleEditorError('');
+                        }}
+                        className="px-3.5 py-2 rounded-xl bg-[#380b0b] hover:bg-red-900 text-amber-200 border border-amber-500/40 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>รีเซ็ตค่าเริ่มต้น</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleSaveRuleEditor}
+                        className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white border border-emerald-300/60 text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 shadow-md cursor-pointer"
+                      >
+                        <Save className="w-4 h-4" />
+                        <span>บันทึกกติกาส่วนแบ่ง</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Quick 1-Click Add POS Stores Inside Editor */}
+                  {allPosStores.some(
+                    (s) => !draftShareRules.some((r) => r.storeId === s.id)
+                  ) && (
+                    <div className="rounded-2xl bg-[#380b0b] border border-amber-400/50 p-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs sm:text-sm font-extrabold text-amber-300">
+                          เพิ่มร้านค้าจากระบบ POS เข้ารายการแบ่งกำไรขาดทุน:
+                        </span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <select
+                            value={addStoreSelection}
+                            onChange={(e) => setAddStoreSelection(e.target.value)}
+                            className="rounded-xl border border-amber-500/40 bg-[#240707] text-amber-100 px-3 py-1.5 text-xs font-bold"
+                          >
+                            <option value="">-- เลือกร้านค้าใน POS --</option>
+                            {allPosStores
+                              .filter(
+                                (s) =>
+                                  !draftShareRules.some(
+                                    (r) => r.storeId === s.id
+                                  )
+                              )
+                              .map((s) => (
+                                <option key={s.id} value={s.id}>
+                                  {s.name}
+                                </option>
+                              ))}
+                          </select>
+                          <button
+                            type="button"
+                            disabled={!addStoreSelection}
+                            onClick={() => handleAddStoreToRules()}
+                            className="px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 disabled:cursor-not-allowed text-red-950 text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>เพิ่มร้านที่เลือก</span>
+                          </button>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {allPosStores
+                          .filter(
+                            (s) =>
+                              !draftShareRules.some((r) => r.storeId === s.id)
+                          )
+                          .map((s) => (
+                            <button
+                              key={s.id}
+                              type="button"
+                              onClick={() => handleAddStoreToRules(s.id)}
+                              className="px-3 py-1.5 rounded-xl bg-[#240707] hover:bg-red-800 text-amber-200 border border-amber-500/40 text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition-colors"
+                            >
+                              <StoreLogo store={s} sizeClass="w-5 h-5" />
+                              <span>+ {s.name}</span>
+                            </button>
+                          ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {ruleEditorError && (
+                    <div className="p-3.5 rounded-2xl bg-rose-950/90 border border-rose-400 text-rose-100 text-xs font-extrabold flex items-center gap-2">
+                      <AlertTriangle className="w-4 h-4 text-rose-300 shrink-0" />
+                      <span>{ruleEditorError}</span>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 text-stone-900">
+                    {draftShareRules.map((rule) => {
+                      const storeDef =
+                        allPosStores.find((s) => s.id === rule.storeId) ||
+                        STOCK_STORES[0];
+                      const existingNamesLower = new Set(
+                        rule.recipients.map((r) => r.name.trim().toLowerCase())
+                      );
+                      const availableUsers = sortedSystemUsers.filter(
+                        (u) =>
+                          !existingNamesLower.has(
+                            String(u.name || '').trim().toLowerCase()
+                          )
+                      );
+                      const pctSum =
+                        Math.round(
+                          rule.recipients.reduce(
+                            (s, r) => s + Number(r.percent || 0),
+                            0
+                          ) * 100
+                        ) / 100;
+                      const isPctValid =
+                        rule.isEqualSplit || Math.abs(pctSum - 100) <= 0.05;
+
+                      return (
+                        <div
+                          key={rule.storeId}
+                          className="rounded-3xl bg-[#fffdf8] border-2 border-amber-300 p-5 space-y-4 shadow-sm"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-amber-200">
+                            <div className="flex items-center gap-3">
+                              <StoreLogo store={storeDef} sizeClass="w-10 h-10" />
+                              <div>
+                                <h4 className="text-base font-extrabold text-red-950">
+                                  {rule.storeName}
+                                </h4>
+                                <p className="text-[11px] font-bold text-stone-500">
+                                  ร้านจาก POS · ผู้รับส่วนแบ่ง {rule.recipients.length} คน
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1.5">
+                              {draftShareRules.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleRemoveStoreFromRules(rule.storeId)
+                                  }
+                                  className="px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold cursor-pointer"
+                                  title="นำร้านนี้ออกจากการคำนวณส่วนแบ่ง"
+                                >
+                                  นำร้านออก
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Split Mode Selector */}
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="inline-flex rounded-xl bg-amber-100/80 p-1 border border-amber-300">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleToggleStoreSplitMode(rule.storeId, true)
+                                }
+                                className={`px-3 py-1.5 rounded-lg text-xs font-extrabold transition-all cursor-pointer ${
+                                  rule.isEqualSplit
+                                    ? 'bg-red-800 text-amber-200 shadow-xs'
+                                    : 'text-stone-700 hover:text-red-950'
+                                }`}
+                              >
+                                แบ่งเท่ากันอัตโนมัติ
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleToggleStoreSplitMode(
+                                    rule.storeId,
+                                    false
+                                  )
+                                }
+                                className={`px-3 py-1.5 rounded-lg text-xs font-extrabold transition-all cursor-pointer ${
+                                  !rule.isEqualSplit
+                                    ? 'bg-red-800 text-amber-200 shadow-xs'
+                                    : 'text-stone-700 hover:text-red-950'
+                                }`}
+                              >
+                                กำหนดสัดส่วน (%) เอง
+                              </button>
+                            </div>
+
+                            <div className="flex items-center gap-2">
+                              {!rule.isEqualSplit && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleEqualizeStorePercents(rule.storeId)
+                                  }
+                                  className="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-[11px] font-extrabold cursor-pointer"
+                                >
+                                  เฉลี่ยเท่ากัน
+                                </button>
+                              )}
+                              <span
+                                className={`px-2.5 py-1 rounded-full text-[11px] font-extrabold tabular-nums border ${
+                                  isPctValid
+                                    ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                    : 'bg-rose-100 text-rose-800 border-rose-300'
+                                }`}
+                              >
+                                รวม {rule.isEqualSplit ? 100 : pctSum}%
+                              </span>
+                            </div>
+                          </div>
+
+                          {/* Recipients List with Editable % */}
+                          <div className="space-y-2">
+                            {rule.recipients.map((rec) => (
+                              <div
+                                key={`${rule.storeId}_${rec.name}`}
+                                className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-50/55 border border-amber-200"
+                              >
+                                <span className="text-xs sm:text-sm font-extrabold text-red-950 truncate flex-1">
+                                  {rec.name}
+                                </span>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    max="100"
+                                    step="0.01"
+                                    disabled={rule.isEqualSplit}
+                                    value={Number(rec.percent || 0)}
+                                    onChange={(e) =>
+                                      handleUpdateRecipientPercent(
+                                        rule.storeId,
+                                        rec.name,
+                                        Number(e.target.value)
+                                      )
+                                    }
+                                    className="w-20 text-right rounded-lg border border-amber-300 bg-white disabled:bg-stone-100 disabled:text-stone-600 px-2 py-1 text-xs font-extrabold text-red-950 tabular-nums"
+                                  />
+                                  <span className="text-xs font-bold text-stone-500">
+                                    %
+                                  </span>
+                                  <button
+                                    type="button"
+                                    disabled={rule.recipients.length <= 1}
+                                    onClick={() =>
+                                      handleRemoveRecipientFromStore(
+                                        rule.storeId,
+                                        rec.name
+                                      )
+                                    }
+                                    className="p-1.5 rounded-lg text-stone-400 hover:text-rose-700 hover:bg-rose-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                                    title="นำรายชื่อนี้ออก"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+
+                          {/* Add Recipient Strictly From System Users */}
+                          <div className="pt-2 border-t border-amber-200/80 flex flex-wrap sm:flex-nowrap items-center gap-2">
+                            <select
+                              value={selectedAddUserByStore[rule.storeId] || ''}
+                              onChange={(e) =>
+                                setSelectedAddUserByStore((prev) => ({
+                                  ...prev,
+                                  [rule.storeId]: e.target.value,
+                                }))
+                              }
+                              className="flex-1 min-w-0 rounded-xl border border-amber-300 bg-white px-3 py-2 text-xs font-bold text-stone-800"
+                            >
+                              <option value="">
+                                -- เลือกรายชื่อพนักงานในระบบเพื่อเพิ่ม ({availableUsers.length}) --
+                              </option>
+                              {availableUsers.map((u) => (
+                                <option key={String(u.id)} value={u.name}>
+                                  {u.name} ({u.role})
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              disabled={!selectedAddUserByStore[rule.storeId]}
+                              onClick={() =>
+                                handleAddRecipientToStore(rule.storeId)
+                              }
+                              className="px-3.5 py-2 rounded-xl bg-red-800 hover:bg-red-900 disabled:opacity-40 disabled:cursor-not-allowed text-amber-200 text-xs font-extrabold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>เพิ่มผู้รับเงิน</span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Draft Preview (Before Admin Confirmation) */}
+              {shareDraft && (
+                <div className="rounded-3xl bg-[#240707] text-amber-50 border-2 border-amber-400 p-6 shadow-xl space-y-6">
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-amber-500/35">
+                    <div>
+                      <span className="inline-block px-3 py-1 rounded-full bg-amber-400 text-red-950 text-[11px] font-extrabold mb-2">
+                        ตัวอย่างก่อนบันทึกจริง — รอ Admin กดยืนยันยอด
+                      </span>
+                      <h3 className="text-xl font-extrabold text-amber-200">
+                        งบส่วนแบ่งตามสัดส่วน ({shareDraft.rangeLabel})
+                      </h3>
+                      <p className="text-xs text-amber-100/75 mt-0.5">
+                        ตรวจสอบรายได้ POS ต้นทุน Stock ต้นทุนถุง และส่วนแบ่งของแต่ละร้านให้เรียบร้อยก่อนกด &quot;ยืนยันยอด&quot;
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isSavingWeeklyShare}
+                      onClick={async () => {
+                        if (isSavingWeeklyShare) return;
+                        setIsSavingWeeklyShare(true);
+                        try {
+                          const ok = await onConfirmWeeklyProfitShare({
+                            startDate: shareDraft.startDate,
+                            endDate: shareDraft.endDate,
+                            rangeLabel: shareDraft.rangeLabel,
+                            stores: shareDraft.stores,
+                            recipientTotals: shareDraft.recipientTotals,
+                            totalPosRevenue: shareDraft.totalPosRevenue,
+                            totalStockCost: shareDraft.totalStockCost,
+                            totalBagCost: shareDraft.totalBagCost,
+                            totalNetProfit: shareDraft.totalNetProfit,
+                          });
+                          if (ok) {
+                            setShareDraft(null);
+                            setTimeout(() => {
+                              weeklyHistoryRef.current?.scrollIntoView({
+                                behavior: 'smooth',
+                                block: 'start',
+                              });
+                            }, 80);
+                          }
+                        } finally {
+                          setIsSavingWeeklyShare(false);
+                        }
+                      }}
+                      className="px-6 py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 disabled:cursor-not-allowed text-white border border-emerald-300/60 text-sm font-extrabold flex items-center justify-center gap-2 shadow-lg shrink-0 cursor-pointer"
+                    >
+                      <CheckCircle2 className="w-5 h-5" />
+                      <span>
+                        {isSavingWeeklyShare
+                          ? 'กำลังบันทึกข้อมูล...'
+                          : 'ยืนยันยอด (บันทึกข้อมูลจริง)'}
+                      </span>
+                    </button>
+                  </div>
+
+                  {/* Summary Totals Bar */}
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div className="rounded-2xl bg-[#380b0b] border border-amber-500/30 p-4">
+                      <p className="text-[11px] font-bold text-amber-200/75">
+                        รายได้ POS รวม ({shareDraft.stores.length} ร้าน)
+                      </p>
+                      <p className="text-xl font-extrabold text-emerald-400 mt-1 tabular-nums">
+                        +{formatMoney(shareDraft.totalPosRevenue)} ฿
+                      </p>
+                    </div>
+                    <div className="rounded-2xl bg-[#380b0b] border border-amber-500/30 p-4">
+                      <p className="text-[11px] font-bold text-amber-200/75">
+                        ต้นทุน Stock รวม
+                      </p>
+                      <p className="text-xl font-extrabold text-rose-400 mt-1 tabular-nums">
+                        -{formatMoney(shareDraft.totalStockCost)} ฿
+                      </p>
+                    </div>
+                    <div className="rounded-2xl bg-[#380b0b] border border-amber-500/30 p-4">
+                      <p className="text-[11px] font-bold text-amber-200/75">
+                        ต้นทุนถุงรวม
+                      </p>
+                      <p className="text-xl font-extrabold text-amber-300 mt-1 tabular-nums">
+                        -{formatMoney(shareDraft.totalBagCost)} ฿
+                      </p>
+                    </div>
+                    <div className="rounded-2xl bg-[#380b0b] border border-amber-400/50 p-4">
+                      <p className="text-[11px] font-bold text-amber-200/75">
+                        กำไรสุทธิรวมรอแบ่ง
+                      </p>
+                      <p
+                        className={`text-xl font-extrabold mt-1 tabular-nums ${
+                          shareDraft.totalNetProfit >= 0
+                            ? 'text-emerald-300'
+                            : 'text-rose-400'
+                        }`}
+                      >
+                        {formatMoney(shareDraft.totalNetProfit)} ฿
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Proportional Store Cards */}
+                  <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 text-stone-900">
+                    {shareDraft.stores.map((st) => renderProportionalStoreCard(st))}
+                  </div>
+
+                  {/* Per-Recipient Aggregate Payout Summary */}
+                  <div className="rounded-2xl bg-[#fffdf8] text-stone-900 border border-amber-300 p-5 space-y-3">
+                    <h4 className="font-extrabold text-base text-red-950 flex items-center gap-2">
+                      <Users className="w-4 h-4 text-red-700" />
+                      <span>สรุปรายได้ส่วนแบ่งรวมรายบุคคล (ตัวอย่างก่อนยืนยัน)</span>
+                    </h4>
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                      {shareDraft.recipientTotals.map((rec) => (
+                        <div
+                          key={rec.name}
+                          className="rounded-2xl border border-amber-200 bg-amber-50/45 p-3.5 space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-extrabold text-sm text-red-950 truncate">
+                              {rec.name}
+                            </span>
+                            <span
+                              className={`text-sm font-extrabold tabular-nums shrink-0 ${
+                                rec.totalShare >= 0
+                                  ? 'text-emerald-700'
+                                  : 'text-red-700'
+                              }`}
+                            >
+                              {formatMoney(rec.totalShare)} ฿
+                            </span>
+                          </div>
+                          <div className="space-y-1 pt-1.5 border-t border-amber-200/70 text-[11px]">
+                            {rec.breakdown.map((b) => (
+                              <div
+                                key={`${rec.name}_${b.storeId}`}
+                                className="flex justify-between text-stone-600"
+                              >
+                                <span>{b.storeName}:</span>
+                                <span className="font-bold tabular-nums">
+                                  {formatMoney(b.amount)} ฿
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Confirmed Saved History */}
+              {(() => {
+                const activeWeeklyShares = (weeklyProfitShares || []).filter(
+                  (s) => !s.isDeleted
+                );
+                const deletedWeeklyShares = (weeklyProfitShares || []).filter(
+                  (s) => Boolean(s.isDeleted)
+                );
+                return (
+                  <>
+                    <div
+                      ref={weeklyHistoryRef}
+                      className="bg-[#fffdf8] rounded-3xl border border-amber-300/70 p-6 shadow-xs space-y-4"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h3 className="font-extrabold text-lg text-red-950">
+                            ประวัติสรุปงบกำไรขาดทุนรอบรายสัปดาห์ (บันทึกยืนยันแล้ว)
+                          </h3>
+                          <p className="text-xs text-stone-500">
+                            รายการทั้งหมด {activeWeeklyShares.length} รอบที่ Admin กดยืนยันยอดแล้ว
+                          </p>
+                        </div>
+                      </div>
+
+                      {activeWeeklyShares.length === 0 ? (
+                        <div className="rounded-2xl border border-dashed border-amber-300 py-12 text-center text-sm text-stone-400 font-semibold">
+                          ยังไม่มีงบกำไรขาดทุนรอบรายสัปดาห์ที่ยืนยันยอดแล้ว — กด &quot;คำนวณส่วนแบ่ง&quot; ด้านบนแล้วกด &quot;ยืนยันยอด&quot;
+                        </div>
+                      ) : (
+                        <div className="space-y-5">
+                          {activeWeeklyShares.map((share) => (
+                            <div
+                              key={share.id}
+                              className="rounded-3xl border-2 border-amber-300/80 bg-amber-50/30 p-5 space-y-4"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-amber-200">
+                                <div>
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 text-[11px] font-extrabold">
+                                      ยืนยันยอดแล้ว
+                                    </span>
+                                    <h4 className="text-base font-extrabold text-red-950">
+                                      รอบวันที่ {share.rangeLabel}
+                                    </h4>
+                                  </div>
+                                  <p className="text-xs text-stone-500 mt-0.5">
+                                    ยืนยันโดย <strong>{share.confirmedBy}</strong> เมื่อ{' '}
+                                    {share.confirmedAt}
+                                  </p>
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="px-3 py-1 rounded-xl bg-white border border-amber-200 text-xs font-extrabold text-red-950 tabular-nums">
+                                    กำไรสุทธิรวม: {formatMoney(share.totalNetProfit)} ฿
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteShare(share)}
+                                    className="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <span>ลบประวัติ</span>
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+                                {(share.stores || []).map((st) =>
+                                  renderProportionalStoreCard(st)
+                                )}
+                              </div>
+
+                              <div className="rounded-2xl bg-white border border-amber-200 p-4 space-y-2.5">
+                                <p className="text-xs font-extrabold text-red-950">
+                                  สรุปยอดรับสุทธิรายบุคคลในรอบนี้
+                                </p>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
+                                  {(share.recipientTotals || []).map((rec) => (
+                                    <div
+                                      key={`${share.id}_${rec.name}`}
+                                      className="rounded-xl border border-amber-200 bg-amber-50/40 px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                                    >
+                                      <span className="font-bold text-stone-800 truncate">
+                                        {rec.name}
+                                      </span>
+                                      <span
+                                        className={`font-extrabold tabular-nums shrink-0 ${
+                                          rec.totalShare >= 0
+                                            ? 'text-emerald-700'
+                                            : 'text-red-700'
+                                        }`}
+                                      >
+                                        {formatMoney(rec.totalShare)} ฿
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Deleted Weekly Profit Share Audit Trail */}
+                    <div className="bg-[#fffdf8] rounded-3xl border border-rose-200 p-6 shadow-xs space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5">
+                          <div className="w-9 h-9 rounded-2xl bg-red-800 text-amber-300 border border-amber-400/50 flex items-center justify-center shrink-0">
+                            <UserCheck className="w-4 h-4" />
+                          </div>
+                          <div>
+                            <h3 className="font-extrabold text-base text-red-950">
+                              ประวัติการลบสรุปงบกำไรขาดทุนรอบรายสัปดาห์ ({deletedWeeklyShares.length} รายการ)
+                            </h3>
+                            <p className="text-xs text-stone-500">
+                              แสดงรายการที่ถูกลบออก พร้อมชื่อผู้ดำเนินการลบและวันเวลาที่ลบ
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+
+                      {deletedWeeklyShares.length === 0 ? (
+                        <div className="rounded-2xl border border-dashed border-rose-200 py-8 text-center text-xs text-stone-400 font-semibold">
+                          ยังไม่มีประวัติการลบสรุปงบกำไรขาดทุนรอบรายสัปดาห์
+                        </div>
+                      ) : (
+                        <div className="space-y-3">
+                          {deletedWeeklyShares.map((share) => (
+                            <div
+                              key={`deleted_${share.id}`}
+                              className="rounded-2xl border border-rose-200 bg-rose-50/45 p-4 flex flex-col md:flex-row md:items-center justify-between gap-3"
+                            >
+                              <div className="space-y-1 text-xs">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="inline-flex items-center px-3 py-1 rounded-full bg-rose-100 text-rose-800 border border-rose-300 font-extrabold text-[11px]">
+                                    ลบ โดย {share.deletedBy || 'Admin'}
+                                  </span>
+                                  <span className="font-extrabold text-sm text-red-950">
+                                    รอบวันที่ {share.rangeLabel}
+                                  </span>
+                                  {share.deletedAt && (
+                                    <span className="text-stone-500 font-semibold">
+                                      ลบเมื่อ {share.deletedAt}
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-stone-600">
+                                  ยืนยันเดิมโดย <strong>{share.confirmedBy}</strong> ({share.confirmedAt}) · จำนวน {(share.stores || []).length} ร้าน
+                                </p>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2 shrink-0 text-xs">
+                                <span className="px-2.5 py-1 rounded-xl bg-white border border-amber-200 font-bold text-emerald-700 tabular-nums">
+                                  POS +{formatMoney(share.totalPosRevenue)} ฿
+                                </span>
+                                <span className="px-2.5 py-1 rounded-xl bg-white border border-amber-200 font-bold text-red-700 tabular-nums">
+                                  ต้นทุน -{formatMoney(share.totalStockCost + share.totalBagCost)} ฿
+                                </span>
+                                <span className="px-3 py-1 rounded-xl bg-white border border-rose-200 font-extrabold text-red-950 tabular-nums">
+                                  สุทธิ {formatMoney(share.totalNetProfit)} ฿
+                                </span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </>
+                );
+              })()}
             </div>
           )}
         </div>
@@ -1272,7 +3368,7 @@ export const PnLView: React.FC<PnLViewProps> = ({
               <div className="flex justify-between pt-1.5 border-t border-red-200">
                 <span className="font-bold text-stone-600">ยอดชำระสุทธิ:</span>
                 <span className="font-extrabold text-red-700 text-sm tabular-nums">
-                  {Number(confirmDeleteBill.grandTotal || 0).toLocaleString('th-TH')} ฿
+                  {formatMoney(Number(confirmDeleteBill.grandTotal || 0))} ฿
                 </span>
               </div>
             </div>
@@ -1344,7 +3440,7 @@ export const PnLView: React.FC<PnLViewProps> = ({
               <div className="flex justify-between pt-1.5 border-t border-red-200">
                 <span className="font-bold text-stone-600">ยอดรวมสุทธิ:</span>
                 <span className="font-extrabold text-red-700 text-sm tabular-nums">
-                  {Number(confirmDeleteStockLog.grandTotal || 0).toLocaleString('th-TH')} ฿ ({confirmDeleteStockLog.totalPieces} ชิ้น)
+                  {formatMoney(Number(confirmDeleteStockLog.grandTotal || 0))} ฿ ({confirmDeleteStockLog.totalPieces} ชิ้น)
                 </span>
               </div>
             </div>
@@ -1374,6 +3470,57 @@ export const PnLView: React.FC<PnLViewProps> = ({
                 className="px-5 py-2.5 rounded-xl bg-red-700 hover:bg-red-800 disabled:opacity-50 disabled:cursor-not-allowed text-amber-100 border border-amber-400/50 text-xs font-extrabold cursor-pointer"
               >
                 อนุมัติลบบิล & บันทึกประวัติ
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirm Delete Saved Weekly Profit Share Modal */}
+      {confirmDeleteShare && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#140303]/80 backdrop-blur-xs p-4">
+          <div className="bg-[#fffdf8] w-full max-w-md rounded-3xl border-2 border-red-400 p-6 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-red-100 text-red-700 border border-red-200 flex items-center justify-center shrink-0">
+                  <Trash2 className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-extrabold text-red-950">
+                    ยืนยันการลบประวัติสรุปงบรายสัปดาห์
+                  </h3>
+                  <p className="text-xs text-stone-500">
+                    รอบวันที่ {confirmDeleteShare.rangeLabel} · ระบบจะบันทึกชื่อผู้ลบไว้ในประวัติการลบ
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteShare(null)}
+                className="p-1.5 rounded-xl text-stone-400 hover:bg-red-50 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteShare(null)}
+                className="px-4 py-2.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 text-xs font-bold cursor-pointer"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const targetId = confirmDeleteShare.id;
+                  setConfirmDeleteShare(null);
+                  onDeleteWeeklyProfitShare(targetId);
+                }}
+                className="px-5 py-2.5 rounded-xl bg-red-700 hover:bg-red-800 text-amber-100 border border-amber-400/50 text-xs font-extrabold cursor-pointer"
+              >
+                ยืนยันลบประวัติ
               </button>
             </div>
           </div>

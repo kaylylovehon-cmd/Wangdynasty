@@ -1,5 +1,16 @@
-import { calculateWeeklyBaseSalary } from '../data/catalogs';
-import type { AttendanceLog, SalaryRecord, StaffUser } from '../types';
+import {
+  calculateWeeklyBaseSalary,
+  getRuleMidpointAverage,
+  resolveRolePaymentRule,
+} from '../data/catalogs';
+import type {
+  AttendanceLog,
+  PayrollCalculationSummary,
+  RoleCalculationAverageRow,
+  RolePaymentRule,
+  SalaryRecord,
+  StaffUser,
+} from '../types';
 
 export interface AttendanceWorkSession {
   sessionId: string;
@@ -53,6 +64,7 @@ export function normalizeStaffDisplayName(name: string | undefined): string {
   const trimmed = String(name || '').trim();
   if (!trimmed) return '';
   if (trimmed.toLowerCase() === 'kenzo wamg') return 'Kenzo Wang';
+  if (trimmed.toLowerCase() === 'meannarin wang') return 'Meanarin Wang';
   return trimmed;
 }
 
@@ -215,8 +227,16 @@ export function parseDateRangeFromLabel(
   return { startKey: fallbackStart, endKey: fallbackEnd };
 }
 
-export function isJobPayrollRole(role: string): boolean {
+export function isJobPayrollRole(
+  role: string,
+  rolePaymentRules?: RolePaymentRule[]
+): boolean {
   const r = String(role || '').trim();
+  if (!r) return false;
+  if (rolePaymentRules && rolePaymentRules.length > 0) {
+    const matched = resolveRolePaymentRule(r, rolePaymentRules);
+    return Boolean(matched && matched.enabled);
+  }
   return r === 'บอดี้การ์ด' || r === 'ร้านอาหาร' || r === 'นักร้อง' || r === 'อู่ LS';
 }
 
@@ -234,7 +254,8 @@ export function buildAttendanceWorkSummaries(
   users: StaffUser[],
   startDate: string,
   endDate: string,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  rolePaymentRules?: RolePaymentRule[]
 ): EmployeeWorkSummary[] {
   const chronologicalLogs = [...(attendanceLogs || [])].sort((a, b) => {
     const ta = new Date(a.isoTime || 0).getTime();
@@ -289,8 +310,8 @@ export function buildAttendanceWorkSummaries(
       endAction,
       hours,
       isActive,
-      estimatedBaseSalary: isJobPayrollRole(role)
-        ? calculateWeeklyBaseSalary(role, hours)
+      estimatedBaseSalary: isJobPayrollRole(role, rolePaymentRules)
+        ? calculateWeeklyBaseSalary(role, hours, rolePaymentRules)
         : 0,
     };
 
@@ -438,8 +459,12 @@ export function buildAttendanceWorkSummaries(
 
     let estimatedBaseSalary = 0;
     Object.entries(hoursByRole).forEach(([role, hrs]) => {
-      if (isJobPayrollRole(role) && hrs > 0) {
-        estimatedBaseSalary += calculateWeeklyBaseSalary(role, hrs);
+      if (isJobPayrollRole(role, rolePaymentRules) && hrs > 0) {
+        estimatedBaseSalary += calculateWeeklyBaseSalary(
+          role,
+          hrs,
+          rolePaymentRules
+        );
       }
     });
 
@@ -534,6 +559,7 @@ export interface WeeklySalaryCalcBucket {
   primaryRole: string;
   hours: number;
   baseSalary: number;
+  roleBreakdown: { role: string; hours: number; pay: number }[];
 }
 
 export function buildWeeklySalaryBuckets(
@@ -541,14 +567,16 @@ export function buildWeeklySalaryBuckets(
   users: StaffUser[],
   startDate: string,
   endDate: string,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  rolePaymentRules?: RolePaymentRule[]
 ): WeeklySalaryCalcBucket[] {
   const summaries = buildAttendanceWorkSummaries(
     attendanceLogs,
     users,
     startDate,
     endDate,
-    nowMs
+    nowMs,
+    rolePaymentRules
   );
 
   interface Accumulator {
@@ -563,7 +591,7 @@ export function buildWeeklySalaryBuckets(
 
   summaries.forEach((emp) => {
     emp.sessions.forEach((sess) => {
-      if (!isJobPayrollRole(sess.role) || sess.hours <= 0) return;
+      if (!isJobPayrollRole(sess.role, rolePaymentRules) || sess.hours <= 0) return;
       const week = getSunSatWeekBounds(sess.dateKey);
       const empKey = emp.employeeName.trim().toLowerCase();
       const bucketKey = `${week.weekKey}__${empKey}`;
@@ -588,11 +616,15 @@ export function buildWeeklySalaryBuckets(
   const results: WeeklySalaryCalcBucket[] = [];
   buckets.forEach((acc, bucketKey) => {
     let totalBase = 0;
+    const roleBreakdown: { role: string; hours: number; pay: number }[] = [];
     Object.entries(acc.hoursByRole).forEach(([role, hrs]) => {
-      if (isJobPayrollRole(role) && hrs > 0) {
-        totalBase += calculateWeeklyBaseSalary(role, hrs);
+      if (isJobPayrollRole(role, rolePaymentRules) && hrs > 0) {
+        const pay = calculateWeeklyBaseSalary(role, hrs, rolePaymentRules);
+        totalBase += pay;
+        roleBreakdown.push({ role, hours: hrs, pay });
       }
     });
+    const sortedBreakdown = [...roleBreakdown].sort((a, b) => b.pay - a.pay || b.hours - a.hours);
 
     results.push({
       bucketKey,
@@ -601,9 +633,10 @@ export function buildWeeklySalaryBuckets(
       endKey: acc.week.endKey,
       thaiDateRange: acc.week.thaiRangeLabel,
       employeeName: acc.employeeName,
-      primaryRole: acc.primaryRole,
+      primaryRole: sortedBreakdown[0]?.role || acc.primaryRole,
       hours: acc.totalHours,
       baseSalary: totalBase,
+      roleBreakdown: sortedBreakdown,
     });
   });
 
@@ -618,4 +651,204 @@ export function matchSalaryRecordToWeeklyBucket(
   const bName = normalizeStaffDisplayName(bucket.employeeName).toLowerCase();
   if (recName !== bName) return false;
   return String(rec.date || '').trim() === bucket.thaiDateRange;
+}
+
+interface RoleStatAccumulator {
+  roleName: string;
+  employeeKeys: Set<string>;
+  totalHours: number;
+  totalPay: number;
+  pays: number[];
+}
+
+function finalizeRoleAverageRows(
+  roleStats: Map<string, RoleStatAccumulator>,
+  rolePaymentRules?: RolePaymentRule[]
+): RoleCalculationAverageRow[] {
+  const rows: RoleCalculationAverageRow[] = [];
+  roleStats.forEach((stat) => {
+    const count = Math.max(1, stat.employeeKeys.size);
+    const totalHours = Math.round(stat.totalHours * 100) / 100;
+    const totalPay = Math.round(stat.totalPay);
+    const rule = resolveRolePaymentRule(stat.roleName, rolePaymentRules);
+    const configuredMin = rule ? Number(rule.minSalary || 0) : 0;
+    const configuredMax = rule ? Number(rule.maxSalary || 0) : 0;
+    const configuredMidpointAvg = rule ? getRuleMidpointAverage(rule) : 0;
+    const actualMinPay = stat.pays.length > 0 ? Math.min(...stat.pays) : 0;
+    const actualMaxPay = stat.pays.length > 0 ? Math.max(...stat.pays) : 0;
+    rows.push({
+      roleName: stat.roleName,
+      employeeCount: stat.employeeKeys.size,
+      totalHours,
+      avgHoursPerPerson: Math.round((totalHours / count) * 100) / 100,
+      totalPay,
+      avgPayPerPerson: Math.round(totalPay / count),
+      avgPayPerHour: totalHours > 0 ? Math.round(totalPay / totalHours) : 0,
+      actualMinPay,
+      actualMaxPay,
+      configuredMin,
+      configuredMax,
+      configuredMidpointAvg,
+    });
+  });
+  return rows.sort((a, b) => b.totalPay - a.totalPay);
+}
+
+export function buildPayrollCalculationSummaryFromBuckets(
+  buckets: WeeklySalaryCalcBucket[],
+  rangeLabel: string,
+  rolePaymentRules?: RolePaymentRule[],
+  createdCount = 0,
+  updatedCount = 0
+): PayrollCalculationSummary {
+  const distinctEmpKeys = new Set<string>();
+  let totalHours = 0;
+  let totalBaseSalary = 0;
+  const roleStats = new Map<string, RoleStatAccumulator>();
+
+  buckets.forEach((b) => {
+    const empKey = normalizeStaffDisplayName(b.employeeName).toLowerCase();
+    if (empKey) distinctEmpKeys.add(empKey);
+    totalHours += Number(b.hours || 0);
+    totalBaseSalary += Number(b.baseSalary || 0);
+
+    (b.roleBreakdown || []).forEach((rb) => {
+      const existing = roleStats.get(rb.role) || {
+        roleName: rb.role,
+        employeeKeys: new Set<string>(),
+        totalHours: 0,
+        totalPay: 0,
+        pays: [],
+      };
+      if (empKey) existing.employeeKeys.add(empKey);
+      existing.totalHours += rb.hours;
+      existing.totalPay += rb.pay;
+      existing.pays.push(rb.pay);
+      roleStats.set(rb.role, existing);
+    });
+  });
+
+  const empCount = distinctEmpKeys.size;
+  const roundedHours = Math.round(totalHours * 100) / 100;
+  const roundedBase = Math.round(totalBaseSalary);
+
+  return {
+    calculatedAt: new Date().toLocaleString('th-TH', {
+      dateStyle: 'short',
+      timeStyle: 'short',
+    }),
+    rangeLabel,
+    employeeCount: empCount,
+    totalHours: roundedHours,
+    avgHoursPerPerson: empCount > 0 ? Math.round((roundedHours / empCount) * 100) / 100 : 0,
+    totalBaseSalary: roundedBase,
+    avgBaseSalaryPerPerson: empCount > 0 ? Math.round(roundedBase / empCount) : 0,
+    avgHourlyRate: roundedHours > 0 ? Math.round(roundedBase / roundedHours) : 0,
+    createdCount,
+    updatedCount,
+    roleAverages: finalizeRoleAverageRows(roleStats, rolePaymentRules),
+  };
+}
+
+export function buildPayrollCalculationSummaryFromRecords(
+  records: SalaryRecord[],
+  summariesByRange: Map<string, EmployeeWorkSummary[]>,
+  fallbackStart: string,
+  fallbackEnd: string,
+  rangeLabel: string,
+  rolePaymentRules?: RolePaymentRule[]
+): PayrollCalculationSummary {
+  const distinctEmpKeys = new Set<string>();
+  let totalHours = 0;
+  let totalBaseSalary = 0;
+  const roleStats = new Map<string, RoleStatAccumulator>();
+
+  (records || []).forEach((rec) => {
+    const cleanName = normalizeStaffDisplayName(rec.employeeName);
+    const empKey = cleanName.toLowerCase();
+    if (empKey) distinctEmpKeys.add(empKey);
+
+    const rHours = Number(rec.hours || 0);
+    const rBase =
+      rec.baseSalary !== undefined ? Number(rec.baseSalary) : Number(rec.amount || 0);
+    totalHours += rHours;
+    totalBaseSalary += rBase;
+
+    const range = parseDateRangeFromLabel(rec.date, fallbackStart, fallbackEnd);
+    const summaryList =
+      summariesByRange.get(`${range.startKey}__${range.endKey}`) || [];
+    const empSum = summaryList.find(
+      (item) => item.employeeName.toLowerCase() === empKey
+    );
+
+    const roleEntries = empSum
+      ? Object.entries(empSum.hoursByRole).filter(([, h]) => h > 0)
+      : [];
+
+    if (roleEntries.length > 0) {
+      let computedRolePaySum = 0;
+      const rolePayList = roleEntries.map(([roleName, roleHrs]) => {
+        const pay = calculateWeeklyBaseSalary(roleName, roleHrs, rolePaymentRules);
+        computedRolePaySum += pay;
+        return { roleName, roleHrs, pay };
+      });
+      const scale =
+        computedRolePaySum > 0 && computedRolePaySum !== rBase
+          ? rBase / computedRolePaySum
+          : 1;
+
+      rolePayList.forEach(({ roleName, roleHrs, pay }) => {
+        const allocatedPay =
+          computedRolePaySum > 0
+            ? Math.round(pay * scale)
+            : rolePayList.length === 1
+              ? rBase
+              : Math.round(rBase / rolePayList.length);
+        const existing = roleStats.get(roleName) || {
+          roleName,
+          employeeKeys: new Set<string>(),
+          totalHours: 0,
+          totalPay: 0,
+          pays: [],
+        };
+        if (empKey) existing.employeeKeys.add(empKey);
+        existing.totalHours += roleHrs;
+        existing.totalPay += allocatedPay;
+        existing.pays.push(allocatedPay);
+        roleStats.set(roleName, existing);
+      });
+    } else if (rec.role) {
+      const roleName = rec.role;
+      const existing = roleStats.get(roleName) || {
+        roleName,
+        employeeKeys: new Set<string>(),
+        totalHours: 0,
+        totalPay: 0,
+        pays: [],
+      };
+      if (empKey) existing.employeeKeys.add(empKey);
+      existing.totalHours += rHours;
+      existing.totalPay += rBase;
+      existing.pays.push(rBase);
+      roleStats.set(roleName, existing);
+    }
+  });
+
+  const empCount = distinctEmpKeys.size;
+  const roundedHours = Math.round(totalHours * 100) / 100;
+  const roundedBase = Math.round(totalBaseSalary);
+
+  return {
+    calculatedAt: '',
+    rangeLabel,
+    employeeCount: empCount,
+    totalHours: roundedHours,
+    avgHoursPerPerson: empCount > 0 ? Math.round((roundedHours / empCount) * 100) / 100 : 0,
+    totalBaseSalary: roundedBase,
+    avgBaseSalaryPerPerson: empCount > 0 ? Math.round(roundedBase / empCount) : 0,
+    avgHourlyRate: roundedHours > 0 ? Math.round(roundedBase / roundedHours) : 0,
+    createdCount: 0,
+    updatedCount: 0,
+    roleAverages: finalizeRoleAverageRows(roleStats, rolePaymentRules),
+  };
 }

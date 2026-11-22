@@ -46,8 +46,16 @@ export const LoginModal: React.FC<{
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!searchText.trim()) return;
-    onSubmitName(searchText.trim());
+    const exactMatch = (users || []).find(
+      (u) => String(u.name || '').trim().toLowerCase() === q
+    );
+    if (exactMatch) {
+      onSubmitName(exactMatch.name);
+      return;
+    }
+    if (sorted.length === 1) {
+      onSubmitName(sorted[0].name);
+    }
   };
 
   return (
@@ -65,7 +73,7 @@ export const LoginModal: React.FC<{
                 เข้าสู่ระบบ Wangdynasty
               </h3>
               <p className="text-xs text-stone-500">
-                ค้นหาและคลิกเลือกชื่อพนักงานเพื่อเข้าสู่ระบบทันที (เรียง A-Z)
+                ต้องเลือกชื่อพนักงานที่มีอยู่ในระบบเท่านั้น (เรียง A-Z)
               </p>
             </div>
           </div>
@@ -81,25 +89,24 @@ export const LoginModal: React.FC<{
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
             <label className="block text-xs font-bold uppercase tracking-wider text-red-900/70 mb-2">
-              ชื่อพนักงาน (คลิกชื่อเพื่อเข้าสู่ระบบทันที) *
+              ค้นหาและเลือกรายชื่อพนักงานในระบบ *
             </label>
             <div className="relative">
               <Search className="w-4 h-4 text-stone-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
               <input
                 ref={inputRef}
                 type="text"
-                required
                 value={searchText}
                 onChange={(e) => setSearchText(e.target.value)}
-                placeholder="พิมพ์ค้นหาแล้วคลิกที่ชื่อเพื่อเข้าสู่ระบบทันที..."
+                placeholder="พิมพ์ค้นหาชื่อพนักงานที่มีในระบบ..."
                 className="w-full rounded-2xl border border-amber-300 bg-white pl-10 pr-4 py-3 text-base font-bold text-stone-900 focus:outline-none focus:border-red-800"
               />
             </div>
 
             <div className="mt-2.5 max-h-64 overflow-y-auto rounded-2xl border border-amber-200 divide-y divide-amber-100 bg-amber-50/30">
               {sorted.length === 0 ? (
-                <div className="p-4 text-center text-sm text-stone-400">
-                  ไม่พบรายชื่อที่ค้นหา (กดปุ่มด้านล่างเพื่อเข้าสู่ระบบด้วยชื่อใหม่ได้)
+                <div className="p-5 text-center text-sm font-semibold text-stone-500">
+                  ไม่พบรายชื่อในระบบ — ต้องเลือกจากรายชื่อที่มีอยู่เท่านั้น (หากยังไม่มีชื่อ กรุณาให้ Admin เพิ่มในเมนู &quot;พนักงาน&quot;)
                 </div>
               ) : (
                 sorted.map((u) => (
@@ -109,7 +116,12 @@ export const LoginModal: React.FC<{
                     onClick={() => onSubmitName(u.name)}
                     className="w-full text-left px-4 py-3 text-base hover:bg-red-800 hover:text-amber-100 flex items-center justify-between gap-2 transition-colors cursor-pointer group"
                   >
-                    <span className="font-bold truncate">{u.name}</span>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-bold truncate">{u.name}</span>
+                      {u.pin && (
+                        <Lock className="w-3.5 h-3.5 text-amber-600 group-hover:text-amber-300 shrink-0" />
+                      )}
+                    </div>
                     <span className="text-xs font-extrabold text-red-800/70 group-hover:text-amber-200 shrink-0">
                       เข้าสู่ระบบ →
                     </span>
@@ -119,19 +131,16 @@ export const LoginModal: React.FC<{
             </div>
           </div>
 
-          <div className="pt-2 flex items-center gap-2.5">
+          <div className="pt-1 flex items-center justify-between gap-2.5">
+            <span className="text-[11px] font-semibold text-stone-500">
+              * ไม่สามารถกรอกชื่อเองได้ กรุณาคลิกเลือกชื่อจากรายการด้านบน
+            </span>
             <button
               type="button"
               onClick={onClose}
-              className="flex-1 py-3.5 rounded-2xl bg-stone-100 hover:bg-stone-200 text-stone-700 font-bold text-sm cursor-pointer"
+              className="px-5 py-2.5 rounded-2xl bg-stone-100 hover:bg-stone-200 text-stone-700 font-bold text-sm cursor-pointer shrink-0"
             >
-              ยกเลิก
-            </button>
-            <button
-              type="submit"
-              className="flex-1 py-3.5 rounded-2xl bg-red-800 hover:bg-red-900 text-amber-200 border border-amber-400/50 font-extrabold text-sm cursor-pointer"
-            >
-              เข้าสู่ระบบด้วยชื่อที่พิมพ์
+              ปิด
             </button>
           </div>
         </form>
@@ -182,8 +191,7 @@ export const PinVerifyModal: React.FC<{
           <input
             ref={inputRef}
             type="password"
-            inputMode="numeric"
-            maxLength={10}
+            maxLength={20}
             required
             value={pin}
             onChange={(e) => setPin(e.target.value)}

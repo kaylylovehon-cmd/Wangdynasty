@@ -11,6 +11,7 @@ interface NavbarProps {
   availableRoles: string[];
   isFullAdmin: boolean;
   canAccessPnL: boolean;
+  canAccessQuest: boolean;
   openShopSessions: Record<string, OpenShopSession>;
   onSwitchRole: (newRole: string) => void;
   onLogout: () => void;
@@ -24,6 +25,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   availableRoles,
   isFullAdmin,
   canAccessPnL,
+  canAccessQuest,
   openShopSessions,
   onSwitchRole,
   onLogout,
@@ -37,11 +39,12 @@ export const Navbar: React.FC<NavbarProps> = ({
   const navItems: { key: AppViewName; label: string; visible: boolean }[] = [
     { key: 'home', label: 'หน้าแรก', visible: true },
     { key: 'shop', label: 'POS', visible: true },
+    { key: 'quest', label: 'Quest', visible: canAccessQuest },
     { key: 'stock', label: 'Stock', visible: true },
     { key: 'member', label: 'Member', visible: true },
     { key: 'wangdynasty', label: 'Wangdynasty', visible: isFullAdmin },
     { key: 'pnl', label: 'งบกำไรขาดทุน', visible: canAccessPnL },
-    { key: 'admin', label: 'Admin', visible: isFullAdmin },
+    { key: 'admin', label: 'พนักงาน', visible: isFullAdmin },
   ];
 
   const handleNav = (view: AppViewName) => {

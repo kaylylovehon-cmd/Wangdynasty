@@ -12,7 +12,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { AdminView } from './components/AdminView';
+import { AdminView, type StaffAccessPayload } from './components/AdminView';
 import { HomeView } from './components/HomeView';
 import { MemberView } from './components/MemberView';
 import {
@@ -38,28 +38,42 @@ import {
 } from './components/MenuAndStockModals';
 import { Navbar } from './components/Navbar';
 import { PnLView } from './components/PnLView';
+import { QuestView } from './components/QuestView';
 import { ShopView } from './components/ShopView';
 import { StockView } from './components/StockView';
 import { WangdynastyView } from './components/WangdynastyView';
 import {
+  BAG_UNIT_PRICE,
   MEMBER_TIERS,
+  POS_MEMBER_MENUS,
   PRESET_STAFF_DIRECTORY,
   buildStockReceiptCanvasDataUrl,
   calculateStockTaxSummary,
   calculateWeeklyBaseSalary,
   copyImageDataUrlToClipboard,
+  getDefaultQuestConfigs,
+  getDefaultRolePaymentRules,
+  getDefaultWeeklyShareRuleConfigs,
   getMemberDaysRemaining,
   getMergedStockCatalog,
   getMergedStoreMenus,
   getMergedStoreSetMenus,
   getStoreObj,
+  isMemberPosCartItem,
+  mergeQuestConfigs,
+  mergeRolePaymentRules,
+  normalizeAllowedStores,
   playKitchenOrderChime,
+  playPosOrderSentChime,
   playSoftClickSound,
+  sanitizeRolePaymentRule,
+  sanitizeStoreQuestConfig,
   unlockAudioContext,
 } from './data/catalogs';
 import firebaseConfig from '../firebase-applet-config.json';
 import { PRESET_MEMBERS } from './data/presetMembers';
 import {
+  buildPayrollCalculationSummaryFromBuckets,
   buildWeeklySalaryBuckets,
   getSunSatWeekBounds,
   matchSalaryRecordToWeeklyBucket,
@@ -77,13 +91,16 @@ import type {
   AppState,
   AppViewName,
   AttendanceLog,
+  BagLog,
   Member,
   MemberStatusFilter,
   MenuItem,
   OpenShopSession,
   PayoutCancelLog,
   PayoutStatusFilter,
+  PayrollCalculationSummary,
   PnLDatePreset,
+  RolePaymentRule,
   SalaryRecord,
   ShopCartItem,
   ShopDiscountState,
@@ -95,9 +112,11 @@ import type {
   StockItem,
   StockLog,
   StockLogItem,
+  StoreQuestConfig,
   ToastItem,
   TropicalSetMenu,
   WangdynastyTab,
+  WeeklyProfitShare,
 } from './types';
 
 const CLIENT_SESSION_KEY = 'wangdynasty_client_session_v1';
@@ -129,6 +148,7 @@ interface PendingCloseBeacon {
   timestamp: string;
   isoTime: string;
   actorUid: string;
+  openStoreIds?: string[];
 }
 
 interface ClientLocalSession {
@@ -208,6 +228,11 @@ function createDefaultState(): AppState {
     menuPriceOverrides: {},
     members: [],
     memberStatusFilter: local.memberStatusFilter || 'all',
+    bagLogs: [],
+    weeklyProfitShares: [],
+    weeklyShareRules: getDefaultWeeklyShareRuleConfigs(),
+    rolePaymentRules: getDefaultRolePaymentRules(),
+    questConfigs: getDefaultQuestConfigs(),
     pnlDatePreset: local.pnlDatePreset || 'all',
   };
 }
@@ -232,6 +257,9 @@ export default function App() {
   const [shopCustomerNames, setShopCustomerNames] = useState<
     Record<string, string>
   >({});
+  const [shopBagCounts, setShopBagCounts] = useState<Record<string, number>>(
+    {}
+  );
   const [welcomeSetModalOpen, setWelcomeSetModalOpen] = useState(false);
   const [memberPickerOpen, setMemberPickerOpen] = useState(false);
   const [kitchenEditingOrder, setKitchenEditingOrder] = useState<ShopOrder | null>(
@@ -280,6 +308,8 @@ export default function App() {
   const customMenuDocIdsRef = useRef<Map<string, string>>(new Map());
   const customSetDocIdsRef = useRef<Map<string, string>>(new Map());
   const customStockDocIdsRef = useRef<Map<string, string>>(new Map());
+  const bagLogDocIdsRef = useRef<Map<number, string>>(new Map());
+  const weeklyShareDocIdsRef = useRef<Map<number, string>>(new Map());
 
   const activeScreenRef = useRef<{
     currentView: AppViewName;
@@ -297,12 +327,19 @@ export default function App() {
     activeShopSubTab: appState.activeShopSubTab,
   };
 
+  const openShopSessionsRef = useRef<Record<string, OpenShopSession>>(
+    appState.openShopSessions
+  );
+  openShopSessionsRef.current = appState.openShopSessions;
+
   const ordersHydratedRef = useRef(false);
   const calcRunningRef = useRef(false);
   const knownOrderDocIdsRef = useRef<Set<string>>(new Set());
+  const recentlySubmittedOrderIdsRef = useRef<Set<string>>(new Set());
   const bootstrappedRef = useRef(false);
   const presetClareSyncedRef = useRef(false);
   const presetKenzoFixedRef = useRef(false);
+  const presetRosterSyncedRef = useRef(false);
   const presetMembersSyncedRef = useRef(false);
   const supersededRefreshCloseIdsRef = useRef<Set<number>>(new Set());
 
@@ -334,7 +371,7 @@ export default function App() {
     }
   }, [appState.currentUser, appState.activeRole]);
 
-  // On mount: cancel transient pagehide clock-out if this was just a refresh, or flush fallback beacon if tab had closed
+  // On mount: cancel transient pagehide clock-out & restore POS session if refresh, or close POS & flush beacon if tab had closed
   useEffect(() => {
     const reconcileTabCloseClockOut = async () => {
       try {
@@ -354,14 +391,38 @@ export default function App() {
               void deleteDoc(targetRef).catch(() => {});
             }, 2000);
           }
+          if (pending?.userName && Array.isArray(pending.openStoreIds)) {
+            for (const storeId of pending.openStoreIds) {
+              if (!storeId) continue;
+              await setDoc(doc(db, 'open_shop_sessions', storeId), {
+                workspaceId: WORKSPACE_ID,
+                storeId,
+                staffName: pending.userName,
+                openedAt: new Date().toISOString(),
+                actorUid: pending.actorUid || getStaffActorId(pending.userName),
+                updatedAt: serverTimestamp(),
+              }).catch(() => {});
+            }
+          }
           return;
         }
 
         if (!tabShiftRaw) {
+          setAppState((prev) =>
+            prev.activeShopStore ? { ...prev, activeShopStore: '' } : prev
+          );
           const beaconRaw = localStorage.getItem(CLOSE_BEACON_KEY);
           if (beaconRaw) {
             const beacon = JSON.parse(beaconRaw) as PendingCloseBeacon;
             localStorage.removeItem(CLOSE_BEACON_KEY);
+            if (Array.isArray(beacon?.openStoreIds)) {
+              for (const storeId of beacon.openStoreIds) {
+                if (!storeId) continue;
+                await deleteDoc(doc(db, 'open_shop_sessions', storeId)).catch(
+                  () => {}
+                );
+              }
+            }
             if (beacon?.closeId && beacon?.userName) {
               const docRef = doc(db, 'attendance_logs', String(beacon.closeId));
               const snap = await getDoc(docRef);
@@ -388,7 +449,7 @@ export default function App() {
     void reconcileTabCloseClockOut();
   }, []);
 
-  // Auto clock-out when website/tab closes (pagehide with keepalive Firestore REST commit)
+  // Auto clock-out & auto close POS store session when website/tab closes (pagehide with keepalive Firestore REST commit)
   useEffect(() => {
     const userName = appState.currentUser?.name || '';
     if (!userName) return;
@@ -407,6 +468,25 @@ export default function App() {
         const isoTime = now.toISOString();
         const actorUid = getStaffActorId(userName);
 
+        const targetNameKey = normalizeStaffDisplayName(userName).toLowerCase();
+        const openStoreIdSet = new Set<string>();
+        Object.entries(openShopSessionsRef.current || {}).forEach(
+          ([storeId, sess]) => {
+            if (
+              sess &&
+              storeId &&
+              normalizeStaffDisplayName(sess.staffName).toLowerCase() ===
+                targetNameKey
+            ) {
+              openStoreIdSet.add(storeId);
+            }
+          }
+        );
+        if (activeScreenRef.current.activeShopStore) {
+          openStoreIdSet.add(activeScreenRef.current.activeShopStore);
+        }
+        const openStoreIds = Array.from(openStoreIdSet);
+
         const beacon: PendingCloseBeacon = {
           closeId,
           userName,
@@ -414,6 +494,7 @@ export default function App() {
           timestamp,
           isoTime,
           actorUid,
+          openStoreIds,
         };
         sessionStorage.setItem(PENDING_CLOSE_KEY, JSON.stringify(beacon));
         localStorage.setItem(CLOSE_BEACON_KEY, JSON.stringify(beacon));
@@ -448,6 +529,19 @@ export default function App() {
             ],
           }),
         }).catch(() => {});
+
+        if (openStoreIds.length > 0) {
+          void fetch(commitUrl, {
+            method: 'POST',
+            keepalive: true,
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              writes: openStoreIds.map((storeId) => ({
+                delete: `projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId}/documents/open_shop_sessions/${storeId}`,
+              })),
+            }),
+          }).catch(() => {});
+        }
       } catch {
         // ignore pagehide errors
       }
@@ -491,17 +585,26 @@ export default function App() {
     appState.pnlDatePreset,
   ]);
 
-  // Global button soft click sound + audio unlock
+  // Global button soft click sound + audio unlock across user gestures
   useEffect(() => {
-    const handler = (e: MouseEvent) => {
+    const clickHandler = (e: MouseEvent) => {
+      unlockAudioContext();
       const target = e.target as HTMLElement | null;
       if (target && target.closest('button')) {
-        unlockAudioContext();
         playSoftClickSound();
       }
     };
-    document.addEventListener('click', handler);
-    return () => document.removeEventListener('click', handler);
+    const unlockHandler = () => {
+      unlockAudioContext();
+    };
+    document.addEventListener('click', clickHandler);
+    document.addEventListener('pointerdown', unlockHandler, { passive: true });
+    document.addEventListener('keydown', unlockHandler, { passive: true });
+    return () => {
+      document.removeEventListener('click', clickHandler);
+      document.removeEventListener('pointerdown', unlockHandler);
+      document.removeEventListener('keydown', unlockHandler);
+    };
   }, []);
 
   // Bootstrap initial workspace & preset staff if empty, and attach real-time Firestore listeners
@@ -520,6 +623,8 @@ export default function App() {
             workspaceId: WORKSPACE_ID,
             roles: ['บอดี้การ์ด', 'ร้านอาหาร', 'อู่ LS', 'นักร้อง', 'Admin'],
             lsInventoryBalances: {},
+            rolePaymentRules: getDefaultRolePaymentRules(),
+            questConfigs: getDefaultQuestConfigs(),
             updatedAt: serverTimestamp(),
           });
           PRESET_STAFF_DIRECTORY.forEach((preset, idx) => {
@@ -560,6 +665,9 @@ export default function App() {
             roles?: string[];
             lsInventoryBalances?: Record<string, number>;
             menuPriceOverrides?: Record<string, number>;
+            weeklyShareRules?: AppState['weeklyShareRules'];
+            rolePaymentRules?: RolePaymentRule[];
+            questConfigs?: StoreQuestConfig[];
           };
           const mergedRoles =
             Array.isArray(data.roles) && data.roles.length > 0
@@ -574,11 +682,27 @@ export default function App() {
                   ])
                 )
               : ['บอดี้การ์ด', 'ร้านอาหาร', 'อู่ LS', 'นักร้อง', 'Admin'];
+          const loadedShareRules =
+            Array.isArray(data.weeklyShareRules) && data.weeklyShareRules.length > 0
+              ? data.weeklyShareRules
+              : getDefaultWeeklyShareRuleConfigs();
+          const loadedRoleRules = mergeRolePaymentRules(
+            mergedRoles,
+            Array.isArray(data.rolePaymentRules) && data.rolePaymentRules.length > 0
+              ? data.rolePaymentRules
+              : getDefaultRolePaymentRules()
+          );
+          const loadedQuestConfigs = mergeQuestConfigs(
+            Array.isArray(data.questConfigs) ? data.questConfigs : []
+          );
           setAppState((prev) => ({
             ...prev,
             roles: mergedRoles,
             lsInventoryBalances: data.lsInventoryBalances || {},
             menuPriceOverrides: data.menuPriceOverrides || {},
+            weeklyShareRules: loadedShareRules,
+            rolePaymentRules: loadedRoleRules,
+            questConfigs: loadedQuestConfigs,
           }));
         },
         (error) =>
@@ -607,10 +731,26 @@ export default function App() {
             return {
               ...raw,
               name: cleanName,
-              pin: preset?.pin || raw.pin || '',
-              accessType: preset?.accessType || raw.accessType || '',
-              allowedStore: preset?.allowedStore || raw.allowedStore || '',
-              accessLabel: preset?.accessLabel || raw.accessLabel || '',
+              role: raw.role || preset?.role || 'ร้านอาหาร',
+              pin: raw.pin !== undefined ? String(raw.pin) : preset?.pin || '',
+              accessType:
+                raw.accessType !== undefined
+                  ? String(raw.accessType)
+                  : preset?.accessType || '',
+              allowedStore:
+                raw.allowedStore !== undefined
+                  ? String(raw.allowedStore)
+                  : preset?.allowedStore || '',
+              allowedStores: normalizeAllowedStores(
+                raw.allowedStores,
+                raw.allowedStore !== undefined
+                  ? String(raw.allowedStore)
+                  : preset?.allowedStore
+              ),
+              accessLabel:
+                raw.accessLabel !== undefined
+                  ? String(raw.accessLabel)
+                  : preset?.accessLabel || '',
             };
           });
 
@@ -668,6 +808,86 @@ export default function App() {
                   .catch((err) =>
                     handleFirestoreError(err, OperationType.WRITE, 'staff_users')
                   );
+              }
+            }
+
+            if (!presetRosterSyncedRef.current && !snap.metadata.fromCache) {
+              presetRosterSyncedRef.current = true;
+              const ops: BatchOp[] = [];
+              const targetSyncedPresets = PRESET_STAFF_DIRECTORY.filter(
+                (p) =>
+                  p.accessType === 'full_admin' || p.accessType === 'pnl_store'
+              );
+              targetSyncedPresets.forEach((preset) => {
+                const key = preset.name.trim().toLowerCase();
+                const matchingDocs = snap.docs.filter((d) => {
+                  const rawName = String((d.data() as StaffUser).name || '')
+                    .trim()
+                    .toLowerCase();
+                  if (key === 'meanarin wang' && rawName === 'meannarin wang') {
+                    return true;
+                  }
+                  return rawName === key;
+                });
+                const isAlreadySynced =
+                  matchingDocs.length === 1 &&
+                  (() => {
+                    const raw = matchingDocs[0].data() as StaffUser;
+                    if (
+                      key === 'meanarin wang' &&
+                      raw.name.trim().toLowerCase() === 'meannarin wang'
+                    ) {
+                      return false;
+                    }
+                    if (raw.accessType === undefined) return false;
+                    if (preset.accessType === 'pnl_store' && raw.role === 'Admin') {
+                      return false;
+                    }
+                    return true;
+                  })();
+
+                if (!isAlreadySynced) {
+                  matchingDocs.forEach((d) => {
+                    ops.push((batch) => batch.delete(d.ref));
+                  });
+                  const safeDocId = `staff_${preset.name
+                    .toLowerCase()
+                    .replace(/[^a-z0-9]+/g, '_')
+                    .replace(/^_+|_+$/g, '')}`;
+                  const existingRaw = matchingDocs[0]?.data() as
+                    | StaffUser
+                    | undefined;
+                  const newDocData: Record<string, unknown> = {
+                    workspaceId: WORKSPACE_ID,
+                    id: existingRaw?.id || createUniqueIntId(),
+                    name: preset.name,
+                    role:
+                      preset.accessType === 'full_admin'
+                        ? 'Admin'
+                        : existingRaw?.role &&
+                            existingRaw.role.toLowerCase() !== 'admin'
+                          ? existingRaw.role
+                          : preset.role,
+                    actorUid: 'staff:system',
+                    createdAt: serverTimestamp(),
+                    updatedAt: serverTimestamp(),
+                  };
+                  if (preset.pin) newDocData.pin = preset.pin;
+                  if (preset.accessType) newDocData.accessType = preset.accessType;
+                  if (preset.allowedStore)
+                    newDocData.allowedStore = preset.allowedStore;
+                  if (preset.accessLabel)
+                    newDocData.accessLabel = preset.accessLabel;
+                  ops.push((batch) =>
+                    batch.set(doc(db, 'staff_users', safeDocId), newDocData)
+                  );
+                }
+              });
+
+              if (ops.length > 0) {
+                void commitBatchOps(ops).catch((err) =>
+                  handleFirestoreError(err, OperationType.WRITE, 'staff_users')
+                );
               }
             }
 
@@ -806,18 +1026,34 @@ export default function App() {
                 knownOrderDocIdsRef.current.add(change.doc.id);
                 const newOrd = change.doc.data() as ShopOrder;
                 const screen = activeScreenRef.current;
-                // Play sound ONLY for users who currently have THIS store's kitchen screen open
+                const isSameTabSubmission =
+                  recentlySubmittedOrderIdsRef.current.has(change.doc.id);
+                if (isSameTabSubmission) {
+                  recentlySubmittedOrderIdsRef.current.delete(change.doc.id);
+                }
+                // Play sound ONLY for users who currently have THIS store open in POS or Kitchen
                 if (
                   newOrd.status === 'kitchen' &&
                   screen.currentView === 'shop' &&
-                  screen.activeShopStore === newOrd.storeId &&
-                  screen.activeShopSubTab === 'kitchen'
+                  screen.activeShopStore === newOrd.storeId
                 ) {
-                  playKitchenOrderChime();
-                  showToast(
-                    `🔔 ออเดอร์ใหม่เข้าครัว (${newOrd.storeName}): ${newOrd.billNo} · ${newOrd.customerName}`,
-                    'warning'
-                  );
+                  if (screen.activeShopSubTab === 'kitchen') {
+                    playKitchenOrderChime();
+                    if (!isSameTabSubmission) {
+                      showToast(
+                        `🔔 ออเดอร์ใหม่เข้าครัว (${newOrd.storeName}): ${newOrd.billNo} · ${newOrd.customerName}`,
+                        'warning'
+                      );
+                    }
+                  } else {
+                    playPosOrderSentChime();
+                    if (!isSameTabSubmission) {
+                      showToast(
+                        `🔔 มีออเดอร์ใหม่ (${newOrd.storeName}): ${newOrd.billNo} · ${newOrd.customerName}`,
+                        'info'
+                      );
+                    }
+                  }
                 }
               }
             });
@@ -984,6 +1220,54 @@ export default function App() {
       )
     );
 
+    // 14. Bag Expense Logs
+    unsubscribers.push(
+      onSnapshot(
+        query(collection(db, 'bag_logs'), where('workspaceId', '==', WORKSPACE_ID)),
+        (snap) => {
+          const idMap = new Map<number, string>();
+          const logs: BagLog[] = snap.docs
+            .map((d) => {
+              const raw = d.data() as BagLog;
+              idMap.set(Number(raw.id), d.id);
+              return raw;
+            })
+            .sort((a, b) => Number(b.id) - Number(a.id));
+          bagLogDocIdsRef.current = idMap;
+          setAppState((prev) => ({ ...prev, bagLogs: logs }));
+        },
+        (error) => handleFirestoreError(error, OperationType.LIST, 'bag_logs')
+      )
+    );
+
+    // 15. Weekly Profit Shares
+    unsubscribers.push(
+      onSnapshot(
+        query(
+          collection(db, 'weekly_profit_shares'),
+          where('workspaceId', '==', WORKSPACE_ID)
+        ),
+        (snap) => {
+          const idMap = new Map<number, string>();
+          const shares: WeeklyProfitShare[] = snap.docs
+            .map((d) => {
+              const raw = d.data() as WeeklyProfitShare;
+              idMap.set(Number(raw.id), d.id);
+              return raw;
+            })
+            .sort((a, b) => Number(b.id) - Number(a.id));
+          weeklyShareDocIdsRef.current = idMap;
+          setAppState((prev) => ({ ...prev, weeklyProfitShares: shares }));
+        },
+        (error) =>
+          handleFirestoreError(
+            error,
+            OperationType.LIST,
+            'weekly_profit_shares'
+          )
+      )
+    );
+
     return () => {
       cancelled = true;
       ordersHydratedRef.current = false;
@@ -1003,6 +1287,7 @@ export default function App() {
 
   const isFullAdmin = Boolean(
     appState.currentUser?.name &&
+      currentUserRecord?.accessType !== 'pnl_store' &&
       (currentUserRecord?.accessType === 'full_admin' ||
         ['admin', 'แอดมิน'].includes(
           String(appState.activeRole || '').trim().toLowerCase()
@@ -1012,21 +1297,71 @@ export default function App() {
         ))
   );
 
-  const allowedPnlStore: string | null = isFullAdmin
+  const userPnlStores =
+    currentUserRecord?.accessType === 'pnl_store'
+      ? normalizeAllowedStores(
+          currentUserRecord.allowedStores,
+          currentUserRecord.allowedStore
+        )
+      : [];
+
+  const allowedPnlStores: string[] | 'all' | null = isFullAdmin
     ? 'all'
-    : currentUserRecord?.accessType === 'pnl_store' && currentUserRecord.allowedStore
-      ? currentUserRecord.allowedStore
+    : userPnlStores.length > 0
+      ? userPnlStores
       : null;
 
-  const canAccessPnL = Boolean(allowedPnlStore);
+  const canAccessPnL =
+    allowedPnlStores === 'all' ||
+    (Array.isArray(allowedPnlStores) && allowedPnlStores.length > 0);
+  const canAccessQuest = canAccessPnL;
+
+  useEffect(() => {
+    if (
+      currentUserRecord?.accessType === 'pnl_store' &&
+      ['admin', 'แอดมิน'].includes(
+        String(appState.activeRole || '').trim().toLowerCase()
+      )
+    ) {
+      setAppState((prev) => ({
+        ...prev,
+        activeRole: currentUserRecord.role || 'ร้านอาหาร',
+      }));
+    }
+  }, [currentUserRecord?.accessType, currentUserRecord?.role, appState.activeRole]);
+
+  useEffect(() => {
+    if (currentView === 'home') return;
+    if (!appState.currentUser?.name) {
+      setCurrentView('home');
+      return;
+    }
+    if ((currentView === 'wangdynasty' || currentView === 'admin') && !isFullAdmin) {
+      setCurrentView('home');
+      return;
+    }
+    if (currentView === 'pnl' && !canAccessPnL) {
+      setCurrentView('home');
+      return;
+    }
+    if (currentView === 'quest' && !canAccessQuest) {
+      setCurrentView('home');
+    }
+  }, [
+    currentView,
+    appState.currentUser?.name,
+    isFullAdmin,
+    canAccessPnL,
+    canAccessQuest,
+  ]);
 
   const calculateSalariesFromAttendance = useCallback(
     async (
       rangeStartDate: string,
       rangeEndDate: string,
       selectedEmployeeName: string
-    ) => {
-      if (!isFullAdmin || calcRunningRef.current) return;
+    ): Promise<PayrollCalculationSummary | null> => {
+      if (!isFullAdmin || calcRunningRef.current) return null;
       calcRunningRef.current = true;
       try {
         const effectiveStartDate = rangeStartDate
@@ -1040,7 +1375,9 @@ export default function App() {
           appState.attendanceLogs,
           appState.users,
           effectiveStartDate,
-          effectiveEndDate
+          effectiveEndDate,
+          Date.now(),
+          appState.rolePaymentRules
         );
 
         if (selectedEmployeeName && selectedEmployeeName !== 'all') {
@@ -1056,10 +1393,10 @@ export default function App() {
 
         if (buckets.length === 0) {
           showToast(
-            'ไม่พบชั่วโมงทำงานของพนักงานในตำแหน่งที่คำนวณเงินเดือนในช่วงสัปดาห์ที่เลือก',
+            'ไม่พบชั่วโมงทำงานของพนักงานในตำแหน่งที่เปิดคำนวณเงินเดือนในช่วงสัปดาห์ที่เลือก',
             'info'
           );
-          return;
+          return null;
         }
 
         const ops: BatchOp[] = [];
@@ -1080,7 +1417,8 @@ export default function App() {
             );
             if (
               Math.abs(curHours - bucket.hours) >= 0.01 ||
-              curBase !== bucket.baseSalary
+              curBase !== bucket.baseSalary ||
+              (unpaidRec.role || '') !== bucket.primaryRole
             ) {
               const docId =
                 salaryDocIdsRef.current.get(unpaidRec.id) ||
@@ -1123,20 +1461,36 @@ export default function App() {
           }
         });
 
+        const rangeLabel =
+          effectiveStartDate && effectiveEndDate
+            ? `${effectiveStartDate} ถึง ${effectiveEndDate}`
+            : getSunSatWeekBounds(new Date()).thaiRangeLabel;
+
+        const summary = buildPayrollCalculationSummaryFromBuckets(
+          buckets,
+          rangeLabel,
+          appState.rolePaymentRules,
+          createdCount,
+          updatedCount
+        );
+
         if (createdCount > 0 || updatedCount > 0) {
           await commitBatchOps(ops);
           showToast(
-            `คำนวณเงินเดือนรอบอาทิตย์ - เสาร์: เพิ่มใหม่ ${createdCount} รายการ, อัปเดต ${updatedCount} รายการ (รอ Admin กดยืนยันส่งไปหน้าสรุป)`,
+            `คำนวณตามเงื่อนไขสำเร็จ: เพิ่ม ${createdCount} · อัปเดต ${updatedCount} รายการ · เฉลี่ย ${summary.avgBaseSalaryPerPerson.toLocaleString('th-TH')} ฿/คน`,
             'success'
           );
         } else {
           showToast(
-            'ยอดเงินเดือนประจำสัปดาห์ตรงตามชั่วโมงทำงานทั้งหมดแล้ว',
+            `ยอดเงินเดือนตรงตามเงื่อนไขแล้ว · ค่าเฉลี่ย ${summary.avgBaseSalaryPerPerson.toLocaleString('th-TH')} ฿/คน (${summary.avgHourlyRate.toLocaleString('th-TH')} ฿/ชม.)`,
             'info'
           );
         }
+
+        return summary;
       } catch (error) {
         handleFirestoreError(error, OperationType.WRITE, 'salary_records');
+        return null;
       } finally {
         calcRunningRef.current = false;
       }
@@ -1146,6 +1500,7 @@ export default function App() {
       appState.attendanceLogs,
       appState.users,
       appState.salaryRecords,
+      appState.rolePaymentRules,
       appState.currentUser?.name,
       showToast,
     ]
@@ -1157,16 +1512,12 @@ export default function App() {
     (r) => isFullAdmin || (r.toLowerCase() !== 'admin' && r !== 'แอดมิน')
   );
 
-  const isAdminOrExecutiveAccount = (
+  const isFullAdminAccount = (
     userName: string,
     existingUser: StaffUser | null
   ): boolean => {
-    if (
-      existingUser?.accessType === 'full_admin' ||
-      existingUser?.accessType === 'pnl_store'
-    ) {
-      return true;
-    }
+    if (existingUser?.accessType === 'pnl_store') return false;
+    if (existingUser?.accessType === 'full_admin') return true;
     const roleLower = String(existingUser?.role || '').trim().toLowerCase();
     if (roleLower === 'admin' || roleLower === 'แอดมิน') return true;
     return String(userName || '').trim().toLowerCase() === 'admin';
@@ -1186,6 +1537,11 @@ export default function App() {
     }
     if (viewName === 'pnl' && !canAccessPnL) {
       showToast('คุณไม่มีสิทธิ์เข้าดูหน้างบกำไรขาดทุน', 'error');
+      setCurrentView('home');
+      return;
+    }
+    if (viewName === 'quest' && !canAccessQuest) {
+      showToast('คุณไม่มีสิทธิ์เข้าดูหน้า Quest (เฉพาะ Admin และผู้ดูแลร้าน)', 'error');
       setCurrentView('home');
       return;
     }
@@ -1255,7 +1611,7 @@ export default function App() {
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
-      } else if (!isAdminOrExecutiveAccount(userName, existingUser)) {
+      } else if (!isFullAdminAccount(userName, existingUser)) {
         await updateDoc(doc(db, 'staff_users', existingDocId), {
           role: roleFinal,
           updatedAt: serverTimestamp(),
@@ -1277,17 +1633,33 @@ export default function App() {
           userName.trim().toLowerCase()
       ) || null;
 
-    setLoginModalOpen(false);
-
-    if (existingUser && existingUser.pin) {
-      setPendingLoginAttempt({ userName, existingUser });
+    if (!existingUser) {
+      showToast(
+        'ไม่พบรายชื่อนี้ในระบบ กรุณาเลือกจากรายชื่อพนักงานที่มีอยู่เท่านั้น',
+        'error'
+      );
       return;
     }
 
-    if (isAdminOrExecutiveAccount(userName, existingUser)) {
-      void finalizeUserLogin(userName, 'Admin', existingUser, 'ลงชื่อเข้างาน');
+    setLoginModalOpen(false);
+
+    if (existingUser.pin) {
+      setPendingLoginAttempt({ userName: existingUser.name, existingUser });
+      return;
+    }
+
+    if (isFullAdminAccount(existingUser.name, existingUser)) {
+      void finalizeUserLogin(
+        existingUser.name,
+        'Admin',
+        existingUser,
+        'ลงชื่อเข้างาน'
+      );
     } else {
-      setPendingRoleSelectionUser({ userName, existingUser });
+      setPendingRoleSelectionUser({
+        userName: existingUser.name,
+        existingUser,
+      });
     }
   };
 
@@ -1299,7 +1671,7 @@ export default function App() {
       return;
     }
     setPendingLoginAttempt(null);
-    if (isAdminOrExecutiveAccount(userName, existingUser)) {
+    if (isFullAdminAccount(userName, existingUser)) {
       void finalizeUserLogin(userName, 'Admin', existingUser, 'ลงชื่อเข้างาน');
     } else {
       setPendingRoleSelectionUser({ userName, existingUser });
@@ -1339,7 +1711,7 @@ export default function App() {
       const userObj = appState.users.find(
         (u) => String(u.name || '').trim().toLowerCase() === userName.trim().toLowerCase()
       ) || null;
-      if (docId && !isAdminOrExecutiveAccount(userName, userObj)) {
+      if (docId && !isFullAdminAccount(userName, userObj)) {
         try {
           await updateDoc(doc(db, 'staff_users', docId), {
             role: newRole,
@@ -1442,6 +1814,39 @@ export default function App() {
 
   const handleAddMenuToCart = (menuId: string) => {
     const storeId = appState.activeShopStore;
+    const memberMenu = POS_MEMBER_MENUS.find((m) => m.id === menuId);
+    if (memberMenu) {
+      setAppState((prev) => {
+        const curCart = [...(prev.shopCarts[storeId] || [])];
+        const idx = curCart.findIndex(
+          (c) => c.menuId === memberMenu.id && !c.isSet
+        );
+        if (idx >= 0) {
+          curCart[idx] = { ...curCart[idx], qty: curCart[idx].qty + 1 };
+        } else {
+          curCart.push({
+            uid: createUniqueIntId(),
+            menuId: memberMenu.id,
+            name: memberMenu.name,
+            image: '',
+            qty: 1,
+            unitPrice: memberMenu.price,
+            isSet: false,
+            subItems: [{ name: memberMenu.name, qty: 1 }],
+          });
+        }
+        return {
+          ...prev,
+          shopCarts: { ...prev.shopCarts, [storeId]: curCart },
+        };
+      });
+      showToast(
+        `เพิ่ม "${memberMenu.name}" (${memberMenu.price.toLocaleString('th-TH')} ฿) ลงบิลแล้ว (ไม่รวมยอด POS ร้าน & Quest)`,
+        'success'
+      );
+      return;
+    }
+
     const menus = getMergedStoreMenus(
       storeId,
       appState.customMenus,
@@ -1537,6 +1942,7 @@ export default function App() {
   };
 
   const handleSubmitOrderToKitchen = async () => {
+    unlockAudioContext();
     const storeId = appState.activeShopStore;
     const storeObj = getStoreObj(storeId);
     const cart = appState.shopCarts[storeId] || [];
@@ -1552,13 +1958,30 @@ export default function App() {
       percent: 0,
       staffPercent: 20,
     };
-    const subtotal = cart.reduce(
-      (sum, item) => sum + Number(item.unitPrice || 0) * Number(item.qty || 0),
+    const bagCount = Math.max(
+      0,
+      Math.min(10000, Math.floor(Number(shopBagCounts[storeId] || 0)))
+    );
+    const bagCost = bagCount * BAG_UNIT_PRICE;
+    const foodSubtotal = cart.reduce(
+      (sum, item) =>
+        isMemberPosCartItem(item)
+          ? sum
+          : sum + Number(item.unitPrice || 0) * Number(item.qty || 0),
       0
     );
+    const memberSubtotal = cart.reduce(
+      (sum, item) =>
+        isMemberPosCartItem(item)
+          ? sum + Number(item.unitPrice || 0) * Number(item.qty || 0)
+          : sum,
+      0
+    );
+    const subtotal = foodSubtotal + memberSubtotal;
     const percent = Number(disc.percent || 0);
-    const discountAmount = Math.round(subtotal * (percent / 100));
-    const grandTotal = Math.max(0, subtotal - discountAmount);
+    const discountAmount = Math.round(foodSubtotal * (percent / 100));
+    const grandTotal =
+      Math.max(0, foodSubtotal - discountAmount) + bagCost + memberSubtotal;
     const memberId = String(appState.shopSelectedMemberByStore[storeId] || '');
     const discountLabel =
       disc.preset === 'staff' ? `ส่วนลดพนักงาน ${percent}%` : `${percent}%`;
@@ -1600,6 +2023,7 @@ export default function App() {
       },
     }));
     setShopCustomerNames((prev) => ({ ...prev, [storeId]: '' }));
+    setShopBagCounts((prev) => ({ ...prev, [storeId]: 0 }));
 
     try {
       if (editingId) {
@@ -1614,12 +2038,15 @@ export default function App() {
           subtotal,
           discountAmount,
           grandTotal,
+          bagCount,
+          bagCost,
           updatedAt: serverTimestamp(),
         });
         showToast('บันทึกการแก้ไขบิลเรียบร้อยแล้ว', 'success');
       } else {
         const orderId = createUniqueIntId();
         const docId = String(orderId);
+        recentlySubmittedOrderIdsRef.current.add(docId);
         await setDoc(doc(db, 'shop_orders', docId), {
           workspaceId: WORKSPACE_ID,
           id: orderId,
@@ -1635,6 +2062,8 @@ export default function App() {
           subtotal,
           discountAmount,
           grandTotal,
+          bagCount,
+          bagCost,
           status: 'kitchen',
           createdAt: now.toISOString(),
           createdTime: now.toLocaleTimeString('th-TH', {
@@ -1710,6 +2139,8 @@ export default function App() {
         subtotal: payload.subtotal,
         discountAmount: payload.discountAmount,
         grandTotal: payload.grandTotal,
+        bagCount: payload.bagCount,
+        bagCost: payload.bagCost,
         updatedAt: serverTimestamp(),
       });
       showToast(
@@ -2154,7 +2585,7 @@ export default function App() {
   ).filter(
     (r) =>
       (pendingRoleSelectionUser &&
-        isAdminOrExecutiveAccount(
+        isFullAdminAccount(
           pendingRoleSelectionUser.userName,
           pendingRoleSelectionUser.existingUser
         )) ||
@@ -2175,6 +2606,7 @@ export default function App() {
         availableRoles={availableRoles}
         isFullAdmin={isFullAdmin}
         canAccessPnL={canAccessPnL}
+        canAccessQuest={canAccessQuest}
         openShopSessions={appState.openShopSessions}
         onSwitchRole={handleSwitchActiveRole}
         onLogout={handleLogout}
@@ -2187,6 +2619,7 @@ export default function App() {
             activeRole={appState.activeRole}
             isFullAdmin={isFullAdmin}
             canAccessPnL={canAccessPnL}
+            canAccessQuest={canAccessQuest}
             onOpenLogin={() => setLoginModalOpen(true)}
             onOpenQuickRoleSwitch={() => {
               if (!appState.currentUser?.name) {
@@ -2207,6 +2640,8 @@ export default function App() {
           <WangdynastyView
             activeTab={appState.activeWangdynastyTab}
             payoutStatusFilter={appState.payoutStatusFilter}
+            roles={appState.roles}
+            rolePaymentRules={appState.rolePaymentRules}
             users={appState.users}
             salaryRecords={appState.salaryRecords}
             attendanceLogs={appState.attendanceLogs}
@@ -2219,9 +2654,33 @@ export default function App() {
             onSetPayoutStatusFilter={(filter: PayoutStatusFilter) =>
               setAppState((prev) => ({ ...prev, payoutStatusFilter: filter }))
             }
-            onCalculateSalaryNow={(rangeStart, rangeEnd, empName) => {
-              void calculateSalariesFromAttendance(rangeStart, rangeEnd, empName);
+            onSaveRolePaymentRules={async (nextRules) => {
+              if (!isFullAdmin) return false;
+              const cleanRules = (nextRules || []).map((r) =>
+                sanitizeRolePaymentRule(r)
+              );
+              try {
+                await updateDoc(doc(db, 'workspaces', WORKSPACE_ID), {
+                  rolePaymentRules: cleanRules,
+                  updatedAt: serverTimestamp(),
+                });
+                showToast(
+                  'บันทึกเงื่อนไขการจ่ายเงินตามตำแหน่งงานเรียบร้อยแล้ว',
+                  'success'
+                );
+                return true;
+              } catch (error) {
+                handleFirestoreError(
+                  error,
+                  OperationType.UPDATE,
+                  `workspaces/${WORKSPACE_ID}`
+                );
+                return false;
+              }
             }}
+            onCalculateSalaryNow={(rangeStart, rangeEnd, empName) =>
+              calculateSalariesFromAttendance(rangeStart, rangeEnd, empName)
+            }
             onAddManualWeeklySalary={async (
               empName,
               roleName,
@@ -2229,7 +2688,11 @@ export default function App() {
               incentive,
               weekDateLabel
             ) => {
-              const baseSalary = calculateWeeklyBaseSalary(roleName, hours);
+              const baseSalary = calculateWeeklyBaseSalary(
+                roleName,
+                hours,
+                appState.rolePaymentRules
+              );
               const netAmount = baseSalary + incentive;
               const dateStr =
                 weekDateLabel || getSunSatWeekBounds(new Date()).thaiRangeLabel;
@@ -2274,7 +2737,8 @@ export default function App() {
               const hours = Math.max(0, Number(newHours) || 0);
               const baseSalary = calculateWeeklyBaseSalary(
                 rec.role || 'บอดี้การ์ด',
-                hours
+                hours,
+                appState.rolePaymentRules
               );
               const amount = baseSalary + Number(rec.incentive || 0);
               try {
@@ -2595,11 +3059,26 @@ export default function App() {
             customSetMenus={appState.customSetMenus}
             menuPriceOverrides={appState.menuPriceOverrides}
             members={appState.members}
+            questConfigs={appState.questConfigs}
             customerNameInput={
               appState.activeShopStore
                 ? shopCustomerNames[appState.activeShopStore] || ''
                 : ''
             }
+            bagCount={
+              appState.activeShopStore
+                ? shopBagCounts[appState.activeShopStore] || 0
+                : 0
+            }
+            onChangeBagCount={(count) => {
+              const storeId = appState.activeShopStore;
+              if (!storeId) return;
+              const safeCount = Math.max(
+                0,
+                Math.min(10000, Math.floor(Number(count) || 0))
+              );
+              setShopBagCounts((prev) => ({ ...prev, [storeId]: safeCount }));
+            }}
             onChangeCustomerName={(name) => {
               const storeId = appState.activeShopStore;
               if (!storeId) return;
@@ -2663,6 +3142,7 @@ export default function App() {
               const storeId = appState.activeShopStore;
               if (!storeId) return;
               setShopCustomerNames((prev) => ({ ...prev, [storeId]: '' }));
+              setShopBagCounts((prev) => ({ ...prev, [storeId]: 0 }));
               setAppState((prev) => ({
                 ...prev,
                 editingShopOrderId: null,
@@ -2851,6 +3331,61 @@ export default function App() {
             }}
             onOpenKitchenEditModal={(ord) => setKitchenEditingOrder(ord)}
             onOpenKitchenDeleteModal={(ord) => setKitchenDeletingOrder(ord)}
+          />
+        )}
+
+        {currentView === 'quest' && canAccessQuest && (
+          <QuestView
+            allowedStores={allowedPnlStores}
+            isFullAdmin={isFullAdmin}
+            questConfigs={appState.questConfigs}
+            shopOrders={appState.shopOrders}
+            onSaveStoreQuestConfig={async (nextCfg) => {
+              if (
+                !canAccessQuest ||
+                (!isFullAdmin &&
+                  !(
+                    Array.isArray(allowedPnlStores) &&
+                    allowedPnlStores.includes(nextCfg.storeId)
+                  ))
+              ) {
+                showToast('คุณไม่มีสิทธิ์แก้ไข Quest ของร้านนี้', 'error');
+                return false;
+              }
+              const sanitized = sanitizeStoreQuestConfig({
+                ...nextCfg,
+                updatedAtIso: new Date().toISOString(),
+                updatedBy: appState.currentUser?.name || 'Admin',
+              });
+              const baseList = mergeQuestConfigs(appState.questConfigs);
+              const exists = baseList.some(
+                (q) => q.storeId === sanitized.storeId
+              );
+              const nextConfigs = exists
+                ? baseList.map((q) =>
+                    q.storeId === sanitized.storeId ? sanitized : q
+                  )
+                : [...baseList, sanitized];
+
+              try {
+                await updateDoc(doc(db, 'workspaces', WORKSPACE_ID), {
+                  questConfigs: nextConfigs,
+                  updatedAt: serverTimestamp(),
+                });
+                showToast(
+                  `${sanitized.enabled ? 'เปิด' : 'ปิด'}และบันทึก Quest ร้าน ${getStoreObj(sanitized.storeId).name} (เป้า ${sanitized.targetAmount.toLocaleString('th-TH')} ฿) แล้ว`,
+                  'success'
+                );
+                return true;
+              } catch (error) {
+                handleFirestoreError(
+                  error,
+                  OperationType.UPDATE,
+                  `workspaces/${WORKSPACE_ID}`
+                );
+                return false;
+              }
+            }}
           />
         )}
 
@@ -3136,15 +3671,44 @@ export default function App() {
 
         {currentView === 'pnl' && canAccessPnL && (
           <PnLView
-            allowedStore={allowedPnlStore}
+            allowedStores={allowedPnlStores}
             shopOrders={appState.shopOrders}
             stockLogs={appState.stockLogs}
             stockDeleteLogs={appState.stockDeleteLogs}
+            bagLogs={appState.bagLogs}
+            weeklyProfitShares={appState.weeklyProfitShares}
+            weeklyShareRules={appState.weeklyShareRules}
+            users={appState.users}
             isFullAdmin={isFullAdmin}
             pnlDatePreset={appState.pnlDatePreset}
             onSetDatePreset={(preset: PnLDatePreset) =>
               setAppState((prev) => ({ ...prev, pnlDatePreset: preset }))
             }
+            onSaveWeeklyShareRules={async (nextRules) => {
+              if (!isFullAdmin) {
+                showToast(
+                  'เฉพาะตำแหน่ง Admin เท่านั้นที่สามารถแก้ไขกติกาส่วนแบ่งได้',
+                  'error'
+                );
+                return;
+              }
+              try {
+                await updateDoc(doc(db, 'workspaces', WORKSPACE_ID), {
+                  weeklyShareRules: structuredClone(nextRules),
+                  updatedAt: serverTimestamp(),
+                });
+                showToast(
+                  'บันทึกอัตราส่วนแบ่งและรายชื่อผู้รับเงินเรียบร้อยแล้ว',
+                  'success'
+                );
+              } catch (error) {
+                handleFirestoreError(
+                  error,
+                  OperationType.UPDATE,
+                  `workspaces/${WORKSPACE_ID}`
+                );
+              }
+            }}
             onEditShopOrder={(orderId) => {
               const ord = appState.shopOrders.find((o) => o.id === orderId);
               if (!ord) return;
@@ -3168,6 +3732,10 @@ export default function App() {
               setShopCustomerNames((prev) => ({
                 ...prev,
                 [ord.storeId]: ord.customerName || '',
+              }));
+              setShopBagCounts((prev) => ({
+                ...prev,
+                [ord.storeId]: Math.max(0, Number(ord.bagCount || 0)),
               }));
               setAppState((prev) => ({
                 ...prev,
@@ -3317,6 +3885,222 @@ export default function App() {
                 );
               }
             }}
+            onAddBagLog={async (storeId, bagCount, dateKey, note) => {
+              const safeCount = Math.max(
+                1,
+                Math.min(10000, Math.floor(Number(bagCount) || 0))
+              );
+              const safeStoreId =
+                allowedPnlStores === 'all'
+                  ? storeId
+                  : Array.isArray(allowedPnlStores) &&
+                      allowedPnlStores.length > 0
+                    ? allowedPnlStores.includes(storeId)
+                      ? storeId
+                      : allowedPnlStores[0]
+                    : storeId;
+              const storeObj = getStoreObj(safeStoreId);
+              const logId = createUniqueIntId();
+              const docId = String(logId);
+              const recordedBy = appState.currentUser?.name || 'Admin';
+              const totalCost = safeCount * BAG_UNIT_PRICE;
+              try {
+                await setDoc(doc(db, 'bag_logs', docId), {
+                  workspaceId: WORKSPACE_ID,
+                  id: logId,
+                  storeId: safeStoreId,
+                  storeName: storeObj.name,
+                  bagCount: safeCount,
+                  unitPrice: BAG_UNIT_PRICE,
+                  totalCost,
+                  dateKey: String(dateKey || '').slice(0, 32),
+                  note: String(note || '').trim().slice(0, 200),
+                  recordedBy,
+                  actorUid: getStaffActorId(recordedBy),
+                  createdAt: serverTimestamp(),
+                });
+                showToast(
+                  `บันทึกค่าใช้จ่ายถุง ${safeStoreId ? storeObj.name : ''} จำนวน ${safeCount.toLocaleString('th-TH')} ใบ (${totalCost.toLocaleString('th-TH')} ฿) แล้ว`,
+                  'success'
+                );
+              } catch (error) {
+                handleFirestoreError(
+                  error,
+                  OperationType.CREATE,
+                  `bag_logs/${docId}`
+                );
+              }
+            }}
+            onDeleteBagLog={async (logId) => {
+              const docId = bagLogDocIdsRef.current.get(logId) || String(logId);
+              try {
+                await deleteDoc(doc(db, 'bag_logs', docId));
+                showToast('ลบรายการค่าใช้จ่ายถุงเรียบร้อยแล้ว', 'info');
+              } catch (error) {
+                handleFirestoreError(
+                  error,
+                  OperationType.DELETE,
+                  `bag_logs/${docId}`
+                );
+              }
+            }}
+            onConfirmWeeklyProfitShare={async (draft) => {
+              if (!isFullAdmin) {
+                showToast(
+                  'เฉพาะตำแหน่ง Admin เท่านั้นที่สามารถยืนยันสรุปงบกำไรขาดทุนรายสัปดาห์ได้',
+                  'error'
+                );
+                return false;
+              }
+              const safeNum = (v: unknown) => {
+                const n = Number(v);
+                return Number.isFinite(n) ? n : 0;
+              };
+              const shareId = createUniqueIntId();
+              const docId = String(shareId);
+              const confirmedBy =
+                String(appState.currentUser?.name || 'Admin').trim().slice(0, 120) ||
+                'Admin';
+              const confirmedAt = new Date()
+                .toLocaleString('th-TH', {
+                  dateStyle: 'short',
+                  timeStyle: 'short',
+                })
+                .slice(0, 80);
+              const cleanStores = structuredClone(draft.stores || []).map((st) => ({
+                ...st,
+                posRevenue: safeNum(st.posRevenue),
+                stockCost: safeNum(st.stockCost),
+                bagCost: safeNum(st.bagCost),
+                bagCount: Math.max(0, Math.floor(safeNum(st.bagCount))),
+                totalCost: safeNum(st.totalCost),
+                netProfit: safeNum(st.netProfit),
+                divisor: Math.max(1, Math.floor(safeNum(st.divisor) || 1)),
+                sharePerPerson: safeNum(st.sharePerPerson),
+                isEqualSplit: st.isEqualSplit !== false,
+                recipients: Array.isArray(st.recipients) ? st.recipients : [],
+                recipientShares: Array.isArray(st.recipientShares)
+                  ? st.recipientShares.map((rs) => ({
+                      name: String(rs.name || ''),
+                      percent: safeNum(rs.percent),
+                      amount: safeNum(rs.amount),
+                    }))
+                  : [],
+              }));
+              const cleanRecipients = structuredClone(
+                draft.recipientTotals || []
+              ).map((rec) => ({
+                name: String(rec.name || ''),
+                totalShare: safeNum(rec.totalShare),
+                breakdown: Array.isArray(rec.breakdown)
+                  ? rec.breakdown.map((b) => ({
+                      storeId: String(b.storeId || ''),
+                      storeName: String(b.storeName || ''),
+                      amount: safeNum(b.amount),
+                    }))
+                  : [],
+              }));
+              const rangeLabel =
+                String(draft.rangeLabel || '').trim().slice(0, 120) ||
+                'ทั้งหมดในระบบ';
+              const newShareRecord: WeeklyProfitShare = {
+                id: shareId,
+                startDate: String(draft.startDate || '').slice(0, 32),
+                endDate: String(draft.endDate || '').slice(0, 32),
+                rangeLabel,
+                stores: cleanStores,
+                recipientTotals: cleanRecipients,
+                totalPosRevenue: Math.max(0, safeNum(draft.totalPosRevenue)),
+                totalStockCost: Math.max(0, safeNum(draft.totalStockCost)),
+                totalBagCost: Math.max(0, safeNum(draft.totalBagCost)),
+                totalNetProfit: safeNum(draft.totalNetProfit),
+                confirmedBy,
+                confirmedAt,
+              };
+              try {
+                await setDoc(doc(db, 'weekly_profit_shares', docId), {
+                  workspaceId: WORKSPACE_ID,
+                  ...newShareRecord,
+                  actorUid: getStaffActorId(confirmedBy),
+                  createdAt: serverTimestamp(),
+                });
+                weeklyShareDocIdsRef.current.set(shareId, docId);
+                setAppState((prev) => {
+                  const exists = prev.weeklyProfitShares.some(
+                    (s) => s.id === shareId
+                  );
+                  if (exists) return prev;
+                  return {
+                    ...prev,
+                    weeklyProfitShares: [
+                      newShareRecord,
+                      ...prev.weeklyProfitShares,
+                    ],
+                  };
+                });
+                showToast(
+                  `ยืนยันบันทึกสรุปงบกำไรขาดทุนรอบรายสัปดาห์ (${rangeLabel}) ลงระบบเรียบร้อยแล้ว`,
+                  'success'
+                );
+                return true;
+              } catch (error) {
+                console.error(
+                  'Save weekly_profit_shares failed:',
+                  error
+                );
+                showToast(
+                  'ไม่สามารถบันทึกสรุปงบรายสัปดาห์ได้ กรุณาลองใหม่อีกครั้ง',
+                  'error'
+                );
+                return false;
+              }
+            }}
+            onDeleteWeeklyProfitShare={async (shareId) => {
+              if (!isFullAdmin) {
+                showToast(
+                  'เฉพาะตำแหน่ง Admin เท่านั้นที่สามารถลบบันทึกสรุปงบรายสัปดาห์ได้',
+                  'error'
+                );
+                return;
+              }
+              const docId =
+                weeklyShareDocIdsRef.current.get(shareId) || String(shareId);
+              const deleterName =
+                String(appState.currentUser?.name || 'Admin').trim().slice(0, 120) ||
+                'Admin';
+              const deletedAt = new Date()
+                .toLocaleString('th-TH', {
+                  dateStyle: 'short',
+                  timeStyle: 'short',
+                })
+                .slice(0, 80);
+              try {
+                await updateDoc(doc(db, 'weekly_profit_shares', docId), {
+                  isDeleted: true,
+                  deletedBy: deleterName,
+                  deletedAt,
+                  updatedAt: serverTimestamp(),
+                });
+                setAppState((prev) => ({
+                  ...prev,
+                  weeklyProfitShares: prev.weeklyProfitShares.map((s) =>
+                    s.id === shareId
+                      ? { ...s, isDeleted: true, deletedBy: deleterName, deletedAt }
+                      : s
+                  ),
+                }));
+                showToast(
+                  `ลบประวัติสรุปงบกำไรขาดทุนรายสัปดาห์แล้ว (บันทึกผู้ลบ: ${deleterName})`,
+                  'info'
+                );
+              } catch (error) {
+                handleFirestoreError(
+                  error,
+                  OperationType.UPDATE,
+                  `weekly_profit_shares/${docId}`
+                );
+              }
+            }}
           />
         )}
 
@@ -3364,25 +4148,32 @@ export default function App() {
                 );
               }
             }}
-            onAddUser={async (empName, empRole) => {
+            onAddUser={async (empName, payload: StaffAccessPayload) => {
+              const cleanName = empName.trim().slice(0, 120);
+              if (!cleanName) return;
               const existing = appState.users.find(
                 (u) =>
                   String(u.name || '').trim().toLowerCase() ===
-                  empName.toLowerCase()
+                  cleanName.toLowerCase()
               );
               try {
                 if (existing) {
                   const docId =
-                    staffDocIdsRef.current.get(`name:${empName.trim().toLowerCase()}`) ||
+                    staffDocIdsRef.current.get(`name:${cleanName.toLowerCase()}`) ||
                     staffDocIdsRef.current.get(String(existing.id));
                   if (docId) {
                     await updateDoc(doc(db, 'staff_users', docId), {
-                      role: empRole,
+                      role: payload.role,
+                      pin: payload.pin,
+                      accessType: payload.accessType,
+                      allowedStore: payload.allowedStore,
+                      allowedStores: payload.allowedStores,
+                      accessLabel: payload.accessLabel,
                       updatedAt: serverTimestamp(),
                     });
                   }
                   showToast(
-                    `อัปเดตตำแหน่งของ ${empName} เป็น "${empRole}" แล้ว`,
+                    `อัปเดตข้อมูลพนักงาน ${cleanName} (${payload.role}) เรียบร้อยแล้ว`,
                     'success'
                   );
                 } else {
@@ -3391,14 +4182,19 @@ export default function App() {
                   await setDoc(doc(db, 'staff_users', docId), {
                     workspaceId: WORKSPACE_ID,
                     id: newId,
-                    name: empName,
-                    role: empRole,
+                    name: cleanName,
+                    role: payload.role,
+                    pin: payload.pin,
+                    accessType: payload.accessType,
+                    allowedStore: payload.allowedStore,
+                    allowedStores: payload.allowedStores,
+                    accessLabel: payload.accessLabel,
                     actorUid: getStaffActorId(appState.currentUser?.name),
                     createdAt: serverTimestamp(),
                     updatedAt: serverTimestamp(),
                   });
                   showToast(
-                    `เพิ่มพนักงาน ${empName} (${empRole}) เรียบร้อยแล้ว`,
+                    `เพิ่มพนักงาน ${cleanName} (${payload.role}) เรียบร้อยแล้ว`,
                     'success'
                   );
                 }
@@ -3439,6 +4235,45 @@ export default function App() {
                 `เปลี่ยนตำแหน่งของ ${target.name} เป็น "${newRole}" แล้ว`,
                 'info'
               );
+            }}
+            onUpdateUserSettings={async (userId, payload: StaffAccessPayload) => {
+              const target = appState.users.find((u) => u.id === userId);
+              if (!target) return;
+              const docId =
+                staffDocIdsRef.current.get(String(userId)) ||
+                staffDocIdsRef.current.get(
+                  `name:${target.name.trim().toLowerCase()}`
+                );
+              const isSelf =
+                appState.currentUser &&
+                appState.currentUser.name.trim().toLowerCase() ===
+                  target.name.trim().toLowerCase();
+              if (isSelf) {
+                setAppState((prev) => ({ ...prev, activeRole: payload.role }));
+              }
+              if (docId) {
+                try {
+                  await updateDoc(doc(db, 'staff_users', docId), {
+                    role: payload.role,
+                    pin: payload.pin,
+                    accessType: payload.accessType,
+                    allowedStore: payload.allowedStore,
+                    allowedStores: payload.allowedStores,
+                    accessLabel: payload.accessLabel,
+                    updatedAt: serverTimestamp(),
+                  });
+                  showToast(
+                    `บันทึกสิทธิ์และรหัสผ่านของ ${target.name} เรียบร้อยแล้ว`,
+                    'success'
+                  );
+                } catch (error) {
+                  handleFirestoreError(
+                    error,
+                    OperationType.UPDATE,
+                    `staff_users/${docId}`
+                  );
+                }
+              }
             }}
             onDeleteUser={async (userId) => {
               const target = appState.users.find((u) => u.id === userId);

@@ -10,18 +10,25 @@ import {
   Send,
   ShoppingBag,
   Sparkles,
+  Target,
   Trash2,
   Utensils,
   Volume2,
 } from 'lucide-react';
 import {
+  BAG_UNIT_PRICE,
   MEMBER_TIERS,
+  POS_MEMBER_MENUS,
   STOCK_STORES,
   getMemberDaysRemaining,
   getMergedStoreMenus,
   getMergedStoreSetMenus,
   getStoreObj,
+  isMemberPosCartItem,
+  mergeQuestConfigs,
   playKitchenOrderChime,
+  playPosOrderSentChime,
+  splitShopOrderRevenue,
   unlockAudioContext,
 } from '../data/catalogs';
 import type {
@@ -31,8 +38,10 @@ import type {
   ShopDiscountState,
   ShopOrder,
   ShopSubTab,
+  StoreQuestConfig,
   TropicalSetMenu,
 } from '../types';
+import { computeStoreQuestMetrics } from '../utils/quest';
 import { StoreLogo } from './StoreLogo';
 
 interface ShopViewProps {
@@ -48,7 +57,10 @@ interface ShopViewProps {
   customSetMenus: TropicalSetMenu[];
   menuPriceOverrides: Record<string, number>;
   members: Member[];
+  questConfigs: StoreQuestConfig[];
   customerNameInput: string;
+  bagCount: number;
+  onChangeBagCount: (count: number) => void;
   onChangeCustomerName: (val: string) => void;
   onOpenStoreLanding: () => void;
   onToggleSidebar: () => void;
@@ -90,7 +102,10 @@ export const ShopView: React.FC<ShopViewProps> = ({
   customSetMenus,
   menuPriceOverrides,
   members,
+  questConfigs,
   customerNameInput,
+  bagCount,
+  onChangeBagCount,
   onChangeCustomerName,
   onOpenStoreLanding,
   onToggleSidebar,
@@ -118,6 +133,8 @@ export const ShopView: React.FC<ShopViewProps> = ({
   onOpenKitchenEditModal,
   onOpenKitchenDeleteModal,
 }) => {
+  const mergedQuests = mergeQuestConfigs(questConfigs);
+
   if (!activeShopStore) {
     return (
       <section className="w-full px-4 sm:px-6 lg:px-8 py-6">
@@ -135,6 +152,11 @@ export const ShopView: React.FC<ShopViewProps> = ({
               const activeBills = (shopOrders || []).filter(
                 (o) => o.storeId === st.id && o.status !== 'paid'
               ).length;
+              const qCfg = mergedQuests.find((q) => q.storeId === st.id);
+              const qMetrics =
+                qCfg && qCfg.enabled
+                  ? computeStoreQuestMetrics(qCfg, shopOrders)
+                  : null;
               return (
                 <button
                   key={st.id}
@@ -150,13 +172,49 @@ export const ShopView: React.FC<ShopViewProps> = ({
                       </span>
                     )}
                   </div>
-                  <div>
-                    <h3 className="text-lg font-extrabold text-red-950 group-hover:text-amber-300">
-                      {st.name}
-                    </h3>
-                    <p className="text-xs text-stone-500 group-hover:text-amber-100/75 mt-1">
-                      {st.desc}
-                    </p>
+                  <div className="space-y-2.5">
+                    <div>
+                      <h3 className="text-lg font-extrabold text-red-950 group-hover:text-amber-300">
+                        {st.name}
+                      </h3>
+                      <p className="text-xs text-stone-500 group-hover:text-amber-100/75 mt-1">
+                        {st.desc}
+                      </p>
+                    </div>
+                    {qCfg?.enabled && qMetrics && (
+                      <div className="pt-2 border-t border-amber-200/70 group-hover:border-amber-500/30 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-red-900 group-hover:text-amber-200">
+                          <span className="inline-flex items-center gap-1 truncate">
+                            <Target className="w-3 h-3 shrink-0 text-amber-600 group-hover:text-amber-400" />
+                            <span className="truncate">
+                              {qCfg.title || 'Quest ร้าน'}
+                            </span>
+                          </span>
+                          {qMetrics.isCompleted && (
+                            <span className="text-emerald-700 group-hover:text-emerald-300 shrink-0 font-extrabold">
+                              สำเร็จแล้ว
+                            </span>
+                          )}
+                        </div>
+                        <div
+                          className="w-full h-2.5 rounded-full bg-stone-200 group-hover:bg-red-950 overflow-hidden border border-amber-300/60"
+                          role="progressbar"
+                          aria-label={`ความคืบหน้า Quest ${st.name}`}
+                          aria-valuenow={Math.round(qMetrics.barWidthPct)}
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                        >
+                          <div
+                            className={`h-full rounded-full transition-all duration-500 ${
+                              qMetrics.isCompleted
+                                ? 'bg-emerald-500'
+                                : 'bg-gradient-to-r from-amber-500 to-amber-400'
+                            }`}
+                            style={{ width: `${qMetrics.barWidthPct}%` }}
+                          />
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </button>
               );
@@ -184,13 +242,29 @@ export const ShopView: React.FC<ShopViewProps> = ({
     percent: 0,
     staffPercent: 20,
   };
-  const subtotal = cart.reduce(
-    (sum, item) => sum + Number(item.unitPrice || 0) * Number(item.qty || 0),
+  const foodSubtotal = cart.reduce(
+    (sum, item) =>
+      isMemberPosCartItem(item)
+        ? sum
+        : sum + Number(item.unitPrice || 0) * Number(item.qty || 0),
+    0
+  );
+  const memberSubtotal = cart.reduce(
+    (sum, item) =>
+      isMemberPosCartItem(item)
+        ? sum + Number(item.unitPrice || 0) * Number(item.qty || 0)
+        : sum,
     0
   );
   const percent = Number(disc.percent || 0);
-  const discountAmount = Math.round(subtotal * (percent / 100));
-  const grandTotal = Math.max(0, subtotal - discountAmount);
+  const discountAmount = Math.round(foodSubtotal * (percent / 100));
+  const safeBagCount = Math.max(
+    0,
+    Math.min(10000, Math.floor(Number(bagCount || 0)))
+  );
+  const bagFee = safeBagCount * BAG_UNIT_PRICE;
+  const posStoreTotal = Math.max(0, foodSubtotal - discountAmount) + bagFee;
+  const grandTotal = posStoreTotal + memberSubtotal;
 
   const activeKitchenBills = (shopOrders || []).filter(
     (o) => o.storeId === storeObj.id && o.status !== 'paid'
@@ -206,6 +280,12 @@ export const ShopView: React.FC<ShopViewProps> = ({
   const selectedMemberDays = selectedMember
     ? getMemberDaysRemaining(selectedMember.expiresAt)
     : 0;
+
+  const activeQuestCfg = mergedQuests.find((q) => q.storeId === storeObj.id);
+  const activeQuestMetrics =
+    activeQuestCfg && activeQuestCfg.enabled
+      ? computeStoreQuestMetrics(activeQuestCfg, shopOrders)
+      : null;
 
   return (
     <section className="w-full px-4 sm:px-6 lg:px-8 py-6">
@@ -245,7 +325,10 @@ export const ShopView: React.FC<ShopViewProps> = ({
           <div className="flex items-center gap-2 bg-[#240707] p-1 rounded-2xl border border-amber-500/40">
             <button
               type="button"
-              onClick={() => onSwitchSubTab('order')}
+              onClick={() => {
+                unlockAudioContext();
+                onSwitchSubTab('order');
+              }}
               className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-extrabold transition-all cursor-pointer ${
                 activeShopSubTab === 'order'
                   ? 'bg-gradient-to-r from-amber-500 to-amber-400 text-red-950'
@@ -279,6 +362,52 @@ export const ShopView: React.FC<ShopViewProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Store Quest Progress Bar (Bar only — zero money amounts shown on POS) */}
+        {activeQuestCfg?.enabled && activeQuestMetrics && (
+          <div className="bg-[#240707]/95 rounded-2xl border border-amber-500/45 px-4 py-3.5 shadow-sm space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 min-w-0">
+                <Target className="w-4 h-4 text-amber-400 shrink-0" />
+                <span className="font-extrabold text-amber-200 truncate">
+                  Quest ร้าน {storeObj.name}:{' '}
+                  {activeQuestCfg.title || 'เป้าหมายยอดขายหน้าร้าน POS'}
+                </span>
+                <span className="text-amber-100/65 hidden sm:inline">
+                  · {activeQuestMetrics.periodLabel}
+                </span>
+              </div>
+              <span
+                className={`font-extrabold shrink-0 ${
+                  activeQuestMetrics.isCompleted
+                    ? 'text-emerald-300'
+                    : 'text-amber-300/90'
+                }`}
+              >
+                {activeQuestMetrics.isCompleted
+                  ? 'บรรลุเป้าหมาย Quest แล้ว'
+                  : 'กำลังสะสมความคืบหน้า'}
+              </span>
+            </div>
+            <div
+              className="w-full h-3.5 rounded-full bg-[#380b0b] border border-amber-500/35 overflow-hidden p-0.5"
+              role="progressbar"
+              aria-label={`แถบความคืบหน้า Quest ร้าน ${storeObj.name}`}
+              aria-valuenow={Math.round(activeQuestMetrics.barWidthPct)}
+              aria-valuemin={0}
+              aria-valuemax={100}
+            >
+              <div
+                className={`h-full rounded-full transition-all duration-500 ${
+                  activeQuestMetrics.isCompleted
+                    ? 'bg-gradient-to-r from-emerald-500 to-emerald-400'
+                    : 'bg-gradient-to-r from-amber-600 via-amber-400 to-yellow-300'
+                }`}
+                style={{ width: `${activeQuestMetrics.barWidthPct}%` }}
+              />
+            </div>
+          </div>
+        )}
 
         <div className="flex flex-col lg:flex-row gap-5 items-start">
           {shopSidebarOpen && (
@@ -317,6 +446,18 @@ export const ShopView: React.FC<ShopViewProps> = ({
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
+                      onClick={() => {
+                        unlockAudioContext();
+                        playPosOrderSentChime();
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-red-950 border border-amber-300 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+                      title="ทดสอบเสียงแจ้งเตือนหน้าร้าน POS สำหรับร้านนี้"
+                    >
+                      <Volume2 className="w-3.5 h-3.5 text-red-800" />
+                      <span>ทดสอบเสียง POS</span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={onOpenAddMenu}
                       className="px-3.5 py-2 rounded-xl bg-red-800 hover:bg-red-900 text-amber-100 border border-amber-400/40 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
                     >
@@ -339,6 +480,58 @@ export const ShopView: React.FC<ShopViewProps> = ({
                       <Banknote className="w-3.5 h-3.5" />
                       <span>กำหนดราคาอาหาร</span>
                     </button>
+                  </div>
+                </div>
+
+                {/* POS Member Revenue Items (Excluded from Store POS Revenue & Quest) */}
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 bg-[#240707]/95 border border-amber-500/45 px-4 py-2.5 rounded-2xl">
+                    <div className="flex items-center gap-2">
+                      <Crown className="w-4 h-4 text-amber-400" />
+                      <h3 className="text-sm sm:text-base font-extrabold text-amber-300">
+                        เมนู Member (แยกยอดเข้าหัวข้อ Member ในงบกำไรขาดทุน)
+                      </h3>
+                    </div>
+                    <span className="text-[11px] font-bold text-amber-200/80">
+                      ไม่นับรวมยอดเงินเข้า POS ร้าน &amp; ไม่นับรวมระบบ Quest
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {POS_MEMBER_MENUS.map((mm) => (
+                      <div
+                        key={mm.id}
+                        className="rounded-3xl bg-[#240707] text-amber-50 p-4 border border-amber-400/55 flex items-center justify-between gap-4 shadow-sm"
+                      >
+                        <div className="flex items-center gap-3.5 min-w-0">
+                          <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-amber-500 to-amber-400 text-red-950 flex items-center justify-center shrink-0">
+                            <Crown className="w-7 h-7" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                              <span className="px-2 py-0.5 rounded-lg bg-amber-500/20 text-amber-300 border border-amber-400/40 text-[10px] font-extrabold">
+                                MEMBER POS
+                              </span>
+                              <span className="px-2 py-0.5 rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 text-[11px] font-extrabold tabular-nums">
+                                {mm.price.toLocaleString('th-TH')} ฿
+                              </span>
+                            </div>
+                            <h4 className="text-base font-extrabold text-amber-100 leading-snug">
+                              {mm.name}
+                            </h4>
+                            <p className="text-[11px] text-amber-200/75 mt-0.5">
+                              {mm.desc}
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => onAddMenuToCart(mm.id)}
+                          className="w-12 h-12 rounded-2xl bg-amber-500 hover:bg-amber-400 text-red-950 font-extrabold text-xl flex items-center justify-center shrink-0 cursor-pointer"
+                        >
+                          +
+                        </button>
+                      </div>
+                    ))}
                   </div>
                 </div>
 
@@ -583,12 +776,23 @@ export const ShopView: React.FC<ShopViewProps> = ({
                       cart.map((row) => (
                         <div
                           key={row.uid}
-                          className="p-3 rounded-2xl border border-amber-200 bg-amber-50/40 space-y-2"
+                          className={`p-3 rounded-2xl border space-y-2 ${
+                            isMemberPosCartItem(row)
+                              ? 'border-amber-400 bg-amber-100/60'
+                              : 'border-amber-200 bg-amber-50/40'
+                          }`}
                         >
                           <div className="flex items-start justify-between gap-2">
-                            <span className="text-xs font-extrabold text-red-950 leading-snug">
-                              {row.name}
-                            </span>
+                            <div className="min-w-0">
+                              <span className="text-xs font-extrabold text-red-950 leading-snug block">
+                                {row.name}
+                              </span>
+                              {isMemberPosCartItem(row) && (
+                                <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-[#240707] text-amber-300 text-[10px] font-bold">
+                                  ไม่นับเข้า POS ร้าน &amp; Quest
+                                </span>
+                              )}
+                            </div>
                             <div className="flex items-center gap-1 shrink-0">
                               <button
                                 type="button"
@@ -690,27 +894,111 @@ export const ShopView: React.FC<ShopViewProps> = ({
                   </div>
                 </div>
 
+                {/* Bag Quantity Selector (200 THB / bag — added to bill without food discount & tracked as bag cost in P&L) */}
+                <div className="pt-3 border-t border-amber-200/70 space-y-2">
+                  <div className="rounded-2xl border border-amber-300 bg-amber-50/70 p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-extrabold text-red-950">
+                          🛍️ ถุง (ใบละ {BAG_UNIT_PRICE})
+                        </p>
+                        <p className="text-[10px] font-semibold text-stone-500">
+                          รวมยอดค่าถุงเข้าบิล (ส่วนลดคิดเฉพาะค่าอาหาร ไม่ลดถุง)
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => onChangeBagCount(Math.max(0, safeBagCount - 1))}
+                          className="w-7 h-7 rounded-lg bg-white hover:bg-amber-100 border border-amber-300 font-extrabold text-xs text-red-950 cursor-pointer"
+                        >
+                          -
+                        </button>
+                        <input
+                          type="number"
+                          min="0"
+                          max="10000"
+                          value={safeBagCount}
+                          onChange={(e) =>
+                            onChangeBagCount(
+                              Math.max(0, Math.min(10000, Math.floor(Number(e.target.value) || 0)))
+                            )
+                          }
+                          className="w-14 text-center rounded-lg border border-amber-300 bg-white px-1.5 py-1 text-xs font-extrabold text-red-950 tabular-nums"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => onChangeBagCount(Math.min(10000, safeBagCount + 1))}
+                          className="w-7 h-7 rounded-lg bg-red-800 hover:bg-red-900 text-amber-200 font-extrabold text-xs cursor-pointer"
+                        >
+                          +
+                        </button>
+                      </div>
+                    </div>
+                    {safeBagCount > 0 && (
+                      <div className="flex items-center justify-between text-[11px] font-extrabold text-amber-900 pt-1.5 border-t border-amber-200/80">
+                        <span>ค่าถุง ({safeBagCount} ใบ × {BAG_UNIT_PRICE} ฿)</span>
+                        <span className="text-emerald-700 tabular-nums">
+                          +{bagFee.toLocaleString('th-TH')} ฿
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
                 <div className="bg-[#240707] text-amber-50 rounded-2xl border border-amber-500/40 p-4 space-y-1.5 text-xs">
                   <div className="flex justify-between text-amber-200/80">
-                    <span>ยอดรวมก่อนลด</span>
+                    <span>ยอดอาหาร / เซ็ท (ก่อนลด)</span>
                     <span className="font-bold tabular-nums">
-                      {subtotal.toLocaleString('th-TH')} ฿
+                      {foodSubtotal.toLocaleString('th-TH')} ฿
                     </span>
                   </div>
                   <div className="flex justify-between text-rose-300">
-                    <span>ส่วนลด</span>
+                    <span>ส่วนลดเฉพาะค่าอาหาร ({percent}%)</span>
                     <span className="font-bold tabular-nums">
                       -{discountAmount.toLocaleString('th-TH')} ฿
                     </span>
                   </div>
+                  {safeBagCount > 0 && (
+                    <div className="flex justify-between text-amber-200">
+                      <span>ถุง (ใบละ {BAG_UNIT_PRICE}) × {safeBagCount} ใบ</span>
+                      <span className="font-bold tabular-nums">
+                        +{bagFee.toLocaleString('th-TH')} ฿
+                      </span>
+                    </div>
+                  )}
+                  {memberSubtotal > 0 && (
+                    <div className="flex justify-between text-amber-300">
+                      <span>ยอด Member (ไม่ลด · ไม่รวม POS ร้าน)</span>
+                      <span className="font-bold tabular-nums">
+                        +{memberSubtotal.toLocaleString('th-TH')} ฿
+                      </span>
+                    </div>
+                  )}
                   <div className="flex justify-between items-center pt-2 border-t border-amber-500/30">
                     <span className="font-extrabold text-sm text-amber-200">
-                      ยอดชำระสุทธิ
+                      ยอดรวมเรียกเก็บลูกค้าในบิล
                     </span>
                     <span className="font-extrabold text-xl text-amber-400 tabular-nums">
                       {grandTotal.toLocaleString('th-TH')} ฿
                     </span>
                   </div>
+                  {memberSubtotal > 0 && (
+                    <div className="flex justify-between items-center pt-1.5 border-t border-amber-500/20 text-[11px] text-emerald-300">
+                      <span>ยอดนับเข้า POS ร้าน &amp; Quest</span>
+                      <span className="font-extrabold tabular-nums">
+                        {posStoreTotal.toLocaleString('th-TH')} ฿
+                      </span>
+                    </div>
+                  )}
+                  {safeBagCount > 0 && (
+                    <div className="flex justify-between items-center pt-1.5 border-t border-amber-500/20 text-[11px] text-amber-300/90">
+                      <span>ต้นทุนถุง ({safeBagCount} ใบ · บันทึกค่าใช้จ่ายร้าน)</span>
+                      <span className="font-bold tabular-nums">
+                        -{bagFee.toLocaleString('th-TH')} ฿
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 <button
@@ -862,6 +1150,26 @@ export const ShopView: React.FC<ShopViewProps> = ({
                         </div>
 
                         <div className="pt-3 border-t border-amber-200/70 space-y-2.5">
+                          {Number(ord.bagCount || 0) > 0 && (
+                            <div className="flex items-center justify-between px-3 py-1.5 rounded-xl bg-amber-100/80 border border-amber-300 text-xs font-extrabold text-amber-950">
+                              <span>🛍️ ถุง (ใบละ {BAG_UNIT_PRICE}) × {ord.bagCount} ใบ</span>
+                              <span className="text-emerald-800 tabular-nums">
+                                +{(Number(ord.bagCost ?? Number(ord.bagCount || 0) * BAG_UNIT_PRICE)).toLocaleString('th-TH')} ฿
+                              </span>
+                            </div>
+                          )}
+                          {(() => {
+                            const revSplit = splitShopOrderRevenue(ord);
+                            if (revSplit.memberTotalRevenue <= 0) return null;
+                            return (
+                              <div className="flex items-center justify-between px-3 py-1.5 rounded-xl bg-[#240707] border border-amber-400/50 text-[11px] font-extrabold text-amber-200">
+                                <span>👑 Member (ไม่รวม POS ร้าน)</span>
+                                <span className="text-amber-300 tabular-nums">
+                                  +{revSplit.memberTotalRevenue.toLocaleString('th-TH')} ฿
+                                </span>
+                              </div>
+                            );
+                          })()}
                           <div className="flex items-center justify-between text-sm">
                             <span className="font-bold text-stone-500">
                               ยอดสุทธิ ({ord.discountLabel || '0%'}):

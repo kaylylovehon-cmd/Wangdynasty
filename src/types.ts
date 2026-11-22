@@ -1,12 +1,69 @@
-export type AppViewName = 'home' | 'wangdynasty' | 'shop' | 'stock' | 'member' | 'pnl' | 'admin';
+export type AppViewName = 'home' | 'wangdynasty' | 'shop' | 'quest' | 'stock' | 'member' | 'pnl' | 'admin';
 
-export type WangdynastyTab = 'payroll' | 'summary' | 'attendance' | 'ls_stock';
+export type WangdynastyTab = 'payroll' | 'summary' | 'attendance' | 'ls_stock' | 'role_rules';
 export type PayoutStatusFilter = 'all' | 'paid' | 'unpaid';
 export type ShopSubTab = 'order' | 'kitchen';
 export type StockHistoryFilter = 'mine' | 'all';
 export type MemberStatusFilter = 'all' | 'active' | 'expired';
 export type MemberTierId = 'VVIP' | 'SILVER' | 'GOLD' | 'RED' | 'BLACK';
 export type PnLDatePreset = 'all' | 'today' | '7d' | 'month';
+export type RolePaymentCalcMode = 'proportional_cap' | 'hourly' | 'min_max_avg';
+export type QuestDateScope = 'today' | 'week' | 'month' | 'all' | 'custom';
+
+export interface StoreQuestConfig {
+  storeId: string;
+  storeName: string;
+  enabled: boolean;
+  targetAmount: number;
+  title?: string;
+  dateScope: QuestDateScope;
+  startDate?: string;
+  endDate?: string;
+  updatedBy?: string;
+  updatedAtIso?: string;
+}
+
+export interface RolePaymentRule {
+  roleName: string;
+  enabled: boolean;
+  calcMode: RolePaymentCalcMode;
+  baseSalary: number;
+  requiredHours: number;
+  hourlyRate: number;
+  minHours: number;
+  minSalary: number;
+  maxSalary: number;
+  belowMinMode: 'zero' | 'prorate';
+}
+
+export interface RoleCalculationAverageRow {
+  roleName: string;
+  employeeCount: number;
+  totalHours: number;
+  avgHoursPerPerson: number;
+  totalPay: number;
+  avgPayPerPerson: number;
+  avgPayPerHour: number;
+  actualMinPay: number;
+  actualMaxPay: number;
+  configuredMin: number;
+  configuredMax: number;
+  configuredMidpointAvg: number;
+}
+
+export interface PayrollCalculationSummary {
+  calculatedAt: string;
+  rangeLabel: string;
+  employeeCount: number;
+  totalHours: number;
+  avgHoursPerPerson: number;
+  totalBaseSalary: number;
+  avgBaseSalaryPerPerson: number;
+  avgHourlyRate: number;
+  createdCount: number;
+  updatedCount: number;
+  roleAverages: RoleCalculationAverageRow[];
+}
 
 export interface StaffUser {
   id: number | string;
@@ -15,6 +72,7 @@ export interface StaffUser {
   pin?: string;
   accessType?: 'full_admin' | 'pnl_store' | string;
   allowedStore?: string;
+  allowedStores?: string[];
   accessLabel?: string;
 }
 
@@ -150,11 +208,87 @@ export interface ShopOrder {
   subtotal: number;
   discountAmount: number;
   grandTotal: number;
+  bagCount?: number;
+  bagCost?: number;
   status: 'kitchen' | 'cooked' | 'served' | 'paid';
   createdAt: string;
   createdTime: string;
   paidAt?: string;
   staffName: string;
+}
+
+export interface BagLog {
+  id: number;
+  storeId: string;
+  storeName: string;
+  bagCount: number;
+  unitPrice: number;
+  totalCost: number;
+  dateKey: string;
+  note: string;
+  recordedBy: string;
+}
+
+export interface WeeklyProfitShareRecipientRule {
+  name: string;
+  percent: number;
+}
+
+export interface WeeklyProfitShareRuleConfig {
+  storeId: string;
+  storeName: string;
+  isEqualSplit: boolean;
+  recipients: WeeklyProfitShareRecipientRule[];
+}
+
+export interface WeeklyProfitShareRecipientBreakdown {
+  name: string;
+  percent: number;
+  amount: number;
+}
+
+export interface WeeklyProfitShareStoreEntry {
+  storeId: string;
+  storeName: string;
+  posRevenue: number;
+  stockCost: number;
+  bagCost: number;
+  bagCount: number;
+  totalCost: number;
+  netProfit: number;
+  divisor: number;
+  sharePerPerson: number;
+  recipients: string[];
+  isEqualSplit?: boolean;
+  recipientShares?: WeeklyProfitShareRecipientBreakdown[];
+}
+
+export interface WeeklyProfitShareRecipientTotal {
+  name: string;
+  totalShare: number;
+  breakdown: {
+    storeId: string;
+    storeName: string;
+    amount: number;
+  }[];
+}
+
+export interface WeeklyProfitShare {
+  id: number;
+  startDate: string;
+  endDate: string;
+  rangeLabel: string;
+  stores: WeeklyProfitShareStoreEntry[];
+  recipientTotals: WeeklyProfitShareRecipientTotal[];
+  totalPosRevenue: number;
+  totalStockCost: number;
+  totalBagCost: number;
+  totalNetProfit: number;
+  confirmedBy: string;
+  confirmedAt: string;
+  isDeleted?: boolean;
+  deletedBy?: string;
+  deletedAt?: string;
 }
 
 export interface StockLogItem extends StockItem {
@@ -250,6 +384,11 @@ export interface AppState {
   stockMenuCounts: Record<string, Record<string, number>>;
   stockLogs: StockLog[];
   stockDeleteLogs: StockDeleteLog[];
+  bagLogs: BagLog[];
+  weeklyProfitShares: WeeklyProfitShare[];
+  weeklyShareRules: WeeklyProfitShareRuleConfig[];
+  rolePaymentRules: RolePaymentRule[];
+  questConfigs: StoreQuestConfig[];
   stockHistoryFilter: StockHistoryFilter;
   lsInventoryBalances: Record<string, number>;
   customMenus: MenuItem[];

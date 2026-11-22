@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Calculator,
   CalendarClock,
@@ -8,10 +8,14 @@ import {
   Clock,
   Eye,
   RefreshCw,
+  RotateCcw,
+  Save,
   Search,
   Send,
   ShieldCheck,
+  SlidersHorizontal,
   Trash2,
+  TrendingUp,
   UserCheck,
   Wallet,
   Wrench,
@@ -20,10 +24,18 @@ import {
 import {
   LS_CUSTOMS_CATALOG,
   calculateWeeklyBaseSalary,
+  formatRoleRuleSummaryLabel,
+  getDefaultRolePaymentRules,
+  getRuleHourlyAverage,
+  getRuleMidpointAverage,
+  mergeRolePaymentRules,
 } from '../data/catalogs';
 import type {
   AttendanceLog,
   PayoutCancelLog,
+  PayrollCalculationSummary,
+  RolePaymentCalcMode,
+  RolePaymentRule,
   SalaryRecord,
   StaffUser,
   WangdynastyTab,
@@ -32,6 +44,7 @@ import {
   type EmployeeWorkSummary,
   buildAttendanceShiftRows,
   buildAttendanceWorkSummaries,
+  buildPayrollCalculationSummaryFromRecords,
   doesDateOrWeekOverlapRange,
   formatHoursDuration,
   getPreviousSunSatWeekBounds,
@@ -47,6 +60,8 @@ type PayrollDatePreset = 'this_week' | 'prev_week' | 'today' | 'month' | 'all';
 interface WangdynastyViewProps {
   activeTab: WangdynastyTab;
   payoutStatusFilter: 'all' | 'paid' | 'unpaid';
+  roles: string[];
+  rolePaymentRules: RolePaymentRule[];
   users: StaffUser[];
   salaryRecords: SalaryRecord[];
   attendanceLogs: AttendanceLog[];
@@ -55,11 +70,12 @@ interface WangdynastyViewProps {
   isFullAdmin: boolean;
   onSwitchTab: (tab: WangdynastyTab) => void;
   onSetPayoutStatusFilter: (filter: 'all' | 'paid' | 'unpaid') => void;
+  onSaveRolePaymentRules: (nextRules: RolePaymentRule[]) => Promise<boolean>;
   onCalculateSalaryNow: (
     startDate: string,
     endDate: string,
     selectedName: string
-  ) => void;
+  ) => Promise<PayrollCalculationSummary | null>;
   onAddManualWeeklySalary: (
     name: string,
     role: string,
@@ -88,6 +104,8 @@ function isRecordSentToSummary(rec: SalaryRecord): boolean {
 export const WangdynastyView: React.FC<WangdynastyViewProps> = ({
   activeTab,
   payoutStatusFilter,
+  roles,
+  rolePaymentRules,
   users,
   salaryRecords,
   attendanceLogs,
@@ -96,6 +114,7 @@ export const WangdynastyView: React.FC<WangdynastyViewProps> = ({
   isFullAdmin,
   onSwitchTab,
   onSetPayoutStatusFilter,
+  onSaveRolePaymentRules,
   onCalculateSalaryNow,
   onAddManualWeeklySalary,
   onUpdateSalaryRecordHours,
@@ -115,9 +134,30 @@ export const WangdynastyView: React.FC<WangdynastyViewProps> = ({
     []
   );
 
+  // Role Payment Rules Editor state
+  const mergedRoleRules = useMemo(
+    () => mergeRolePaymentRules(roles, rolePaymentRules),
+    [roles, rolePaymentRules]
+  );
+  const [draftRules, setDraftRules] = useState<RolePaymentRule[]>(mergedRoleRules);
+  const [rulesDirty, setRulesDirty] = useState(false);
+  const [isSavingRules, setIsSavingRules] = useState(false);
+
+  useEffect(() => {
+    if (!rulesDirty) {
+      setDraftRules(mergedRoleRules);
+    }
+  }, [mergedRoleRules, rulesDirty]);
+
+  // Last explicit calculation summary & loading flag
+  const [lastCalcSummary, setLastCalcSummary] =
+    useState<PayrollCalculationSummary | null>(null);
+  const [isCalculatingPayroll, setIsCalculatingPayroll] = useState(false);
+
   // Manual weekly summary entry state
   const [selectedStaffValue, setSelectedStaffValue] = useState('');
   const [customStaffName, setCustomStaffName] = useState('');
+  const [manualRoleOverride, setManualRoleOverride] = useState('');
   const [manualHours, setManualHours] = useState(4);
   const [manualIncentive, setManualIncentive] = useState(0);
   const [manualWeekChoice, setManualWeekChoice] = useState<'current' | 'prev'>(
@@ -158,21 +198,39 @@ export const WangdynastyView: React.FC<WangdynastyViewProps> = ({
     );
   }, [users]);
 
+  const enabledPayrollRoles = useMemo(
+    () => mergedRoleRules.filter((r) => r.enabled).map((r) => r.roleName),
+    [mergedRoleRules]
+  );
+
   const resolvedManualStaffName =
     selectedStaffValue === '__custom__'
       ? customStaffName.trim()
       : selectedStaffValue.trim();
 
   const resolvedManualRole = useMemo(() => {
-    if (!resolvedManualStaffName) return 'บอดี้การ์ด';
+    if (manualRoleOverride) return manualRoleOverride;
+    if (!resolvedManualStaffName) return enabledPayrollRoles[0] || 'บอดี้การ์ด';
     const matched = normalizedSystemUsers.find(
       (u) => u.name.toLowerCase() === resolvedManualStaffName.toLowerCase()
     );
-    if (matched && isJobPayrollRole(matched.role)) return matched.role;
-    return 'บอดี้การ์ด';
-  }, [normalizedSystemUsers, resolvedManualStaffName]);
+    if (matched && isJobPayrollRole(matched.role, mergedRoleRules)) {
+      return matched.role;
+    }
+    return enabledPayrollRoles[0] || 'บอดี้การ์ด';
+  }, [
+    manualRoleOverride,
+    normalizedSystemUsers,
+    resolvedManualStaffName,
+    mergedRoleRules,
+    enabledPayrollRoles,
+  ]);
 
-  const previewBase = calculateWeeklyBaseSalary(resolvedManualRole, manualHours);
+  const previewBase = calculateWeeklyBaseSalary(
+    resolvedManualRole,
+    manualHours,
+    mergedRoleRules
+  );
   const previewNet = previewBase + Math.max(0, Number(manualIncentive) || 0);
 
   // All selectable employee names for filtering
@@ -227,9 +285,11 @@ export const WangdynastyView: React.FC<WangdynastyViewProps> = ({
         attendanceLogs,
         normalizedSystemUsers,
         startDate,
-        endDate
+        endDate,
+        Date.now(),
+        mergedRoleRules
       ),
-    [attendanceLogs, normalizedSystemUsers, startDate, endDate]
+    [attendanceLogs, normalizedSystemUsers, startDate, endDate, mergedRoleRules]
   );
 
   const matchesEmployeeFilter = (rawName: string | undefined): boolean => {
@@ -274,7 +334,9 @@ export const WangdynastyView: React.FC<WangdynastyViewProps> = ({
             attendanceLogs,
             normalizedSystemUsers,
             detailTarget.startKey,
-            detailTarget.endKey
+            detailTarget.endKey,
+            Date.now(),
+            mergedRoleRules
           );
     return (
       summaries.find(
@@ -300,6 +362,7 @@ export const WangdynastyView: React.FC<WangdynastyViewProps> = ({
     normalizedSystemUsers,
     startDate,
     endDate,
+    mergedRoleRules,
   ]);
 
   // Filtered salary records for Tab 2 (เงินเดือน)
@@ -325,7 +388,9 @@ export const WangdynastyView: React.FC<WangdynastyViewProps> = ({
             attendanceLogs,
             normalizedSystemUsers,
             range.startKey,
-            range.endKey
+            range.endKey,
+            Date.now(),
+            mergedRoleRules
           )
         );
       }
@@ -338,6 +403,7 @@ export const WangdynastyView: React.FC<WangdynastyViewProps> = ({
     normalizedSystemUsers,
     startDate,
     endDate,
+    mergedRoleRules,
   ]);
 
   const getWorkSummaryForRecord = (
@@ -507,6 +573,79 @@ export const WangdynastyView: React.FC<WangdynastyViewProps> = ({
     return true;
   });
 
+  const liveRecordAverageSummary = useMemo(() => {
+    if (filteredSalaryRecords.length === 0) return null;
+    const rangeLabel =
+      startDate && endDate
+        ? `${startDate} ถึง ${endDate}`
+        : currentWeekBounds.thaiRangeLabel;
+    return buildPayrollCalculationSummaryFromRecords(
+      filteredSalaryRecords,
+      weeklySummariesByRange,
+      startDate,
+      endDate,
+      rangeLabel,
+      mergedRoleRules
+    );
+  }, [
+    filteredSalaryRecords,
+    weeklySummariesByRange,
+    startDate,
+    endDate,
+    currentWeekBounds.thaiRangeLabel,
+    mergedRoleRules,
+  ]);
+
+  const activeAverageSummary = lastCalcSummary || liveRecordAverageSummary;
+
+  const handleRunCalculateNow = async (
+    targetStart: string = startDate,
+    targetEnd: string = endDate,
+    targetEmployee: string = selectedEmployeeFilter
+  ) => {
+    if (isCalculatingPayroll) return;
+    setIsCalculatingPayroll(true);
+    try {
+      const summary = await onCalculateSalaryNow(
+        targetStart,
+        targetEnd,
+        targetEmployee
+      );
+      if (summary) {
+        setLastCalcSummary(summary);
+      }
+    } finally {
+      setIsCalculatingPayroll(false);
+    }
+  };
+
+  const handleUpdateDraftRule = (
+    roleName: string,
+    patch: Partial<RolePaymentRule>
+  ) => {
+    setRulesDirty(true);
+    setDraftRules((prev) =>
+      prev.map((r) => (r.roleName === roleName ? { ...r, ...patch } : r))
+    );
+  };
+
+  const handleSaveRulesClick = async (calculateAfter: boolean) => {
+    if (isSavingRules) return;
+    setIsSavingRules(true);
+    try {
+      const ok = await onSaveRolePaymentRules(draftRules);
+      if (ok) {
+        setRulesDirty(false);
+        if (calculateAfter) {
+          onSwitchTab('payroll');
+          await handleRunCalculateNow(startDate, endDate, selectedEmployeeFilter);
+        }
+      }
+    } finally {
+      setIsSavingRules(false);
+    }
+  };
+
   const handleManualSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!resolvedManualStaffName) return;
@@ -524,6 +663,7 @@ export const WangdynastyView: React.FC<WangdynastyViewProps> = ({
     );
     setSelectedStaffValue('');
     setCustomStaffName('');
+    setManualRoleOverride('');
     setManualIncentive(0);
   };
 
@@ -604,17 +744,42 @@ export const WangdynastyView: React.FC<WangdynastyViewProps> = ({
             </div>
             <button
               type="button"
-              onClick={() =>
-                onCalculateSalaryNow(startDate, endDate, selectedEmployeeFilter)
-              }
-              className="px-5 py-3 rounded-2xl bg-amber-500 hover:bg-amber-400 text-red-950 text-xs sm:text-sm font-extrabold flex items-center gap-2 shadow-sm cursor-pointer"
+              onClick={() => onSwitchTab('role_rules')}
+              className="px-4 py-3 rounded-2xl bg-[#380b0b] hover:bg-[#4e1212] text-amber-200 border border-amber-400/50 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <SlidersHorizontal className="w-4 h-4 text-amber-300" />
+              <span>เงื่อนไขตำแหน่ง (ขั้นต่ำ/สูงสุด)</span>
+            </button>
+            <button
+              type="button"
+              disabled={isCalculatingPayroll}
+              onClick={() => void handleRunCalculateNow()}
+              className="px-5 py-3 rounded-2xl bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-red-950 text-xs sm:text-sm font-extrabold flex items-center gap-2 shadow-sm cursor-pointer whitespace-nowrap"
             >
               <Calculator className="w-4 h-4" />
-              <span>คำนวณเงิน (รอบ อา. - ส.)</span>
+              <span>
+                {isCalculatingPayroll
+                  ? 'กำลังคำนวณ...'
+                  : 'คำนวณตามเงื่อนไข (รอบ อา. - ส.)'}
+              </span>
             </button>
           </div>
         )}
       </div>
+
+      {showCalcButton && (
+        <div className="pt-2.5 border-t border-amber-500/20 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-amber-100/80">
+          <span className="font-bold text-amber-300">เงื่อนไขตำแหน่งที่ใช้งานอยู่:</span>
+          {mergedRoleRules
+            .filter((r) => r.enabled)
+            .map((r) => (
+              <span key={r.roleName} className="tabular-nums">
+                <strong className="text-white">{r.roleName}</strong>:{' '}
+                {formatRoleRuleSummaryLabel(r)}
+              </span>
+            ))}
+        </div>
+      )}
 
       {/* Employee Name Filter Row */}
       <div className="pt-3 border-t border-amber-500/25 flex flex-wrap items-end gap-3">
@@ -815,6 +980,39 @@ export const WangdynastyView: React.FC<WangdynastyViewProps> = ({
                 </span>
                 <ChevronRight className="w-4 h-4 opacity-60 hidden lg:block" />
               </button>
+
+              {isFullAdmin && (
+                <button
+                  type="button"
+                  onClick={() => onSwitchTab('role_rules')}
+                  className={`w-full px-4 py-3.5 rounded-2xl text-sm font-extrabold transition-all cursor-pointer flex items-center justify-between gap-2 text-left ${
+                    activeTab === 'role_rules'
+                      ? 'bg-red-800 text-amber-100 border border-amber-400/50 shadow-sm'
+                      : 'text-red-950 hover:bg-red-50'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <SlidersHorizontal
+                      className={`w-5 h-5 ${
+                        activeTab === 'role_rules' ? 'text-amber-300' : 'text-red-700'
+                      }`}
+                    />
+                    <span>5. เงื่อนไขจ่ายเงิน</span>
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {rulesDirty ? (
+                      <span className="px-2 py-0.5 rounded-full bg-amber-400 text-red-950 text-[10px] font-extrabold">
+                        ยังไม่บันทึก
+                      </span>
+                    ) : (
+                      <span className="px-2 py-0.5 rounded-full bg-amber-100 text-red-900 text-[10px] font-extrabold tabular-nums">
+                        {enabledPayrollRoles.length}
+                      </span>
+                    )}
+                    <ChevronRight className="w-4 h-4 opacity-60 hidden lg:block" />
+                  </div>
+                </button>
+              )}
             </div>
           </aside>
 
@@ -1187,6 +1385,135 @@ export const WangdynastyView: React.FC<WangdynastyViewProps> = ({
                   </div>
                 </div>
 
+                {/* Conditional Calculation Average Summary Panel */}
+                {activeAverageSummary && activeAverageSummary.employeeCount > 0 && (
+                  <div className="bg-[#fffdf8] rounded-3xl border border-amber-300/70 p-6 shadow-xs space-y-5">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-3">
+                        <div className="w-10 h-10 rounded-2xl bg-red-800 text-amber-300 border border-amber-400/50 flex items-center justify-center shrink-0">
+                          <TrendingUp className="w-5 h-5" />
+                        </div>
+                        <div>
+                          <h3 className="font-extrabold text-base text-red-950">
+                            สรุปค่าเฉลี่ยจากการคำนวณตามเงื่อนไข
+                          </h3>
+                          <p className="text-xs text-stone-500">
+                            รอบข้อมูล: {activeAverageSummary.rangeLabel}
+                            {activeAverageSummary.calculatedAt
+                              ? ` · คำนวณล่าสุดเมื่อ ${activeAverageSummary.calculatedAt}`
+                              : ' · ค่าเฉลี่ยอัตโนมัติจากรายการเงินเดือนที่แสดง'}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onSwitchTab('role_rules')}
+                        className="px-3.5 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-red-900 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <SlidersHorizontal className="w-3.5 h-3.5" />
+                        <span>ปรับเงื่อนไขขั้นต่ำ/สูงสุด</span>
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                      <div className="p-3.5 rounded-2xl bg-white border border-amber-200/80">
+                        <p className="text-[11px] font-bold text-stone-500">
+                          พนักงานที่คำนวณได้
+                        </p>
+                        <p className="text-lg sm:text-xl font-extrabold text-red-950 mt-0.5 tabular-nums">
+                          {activeAverageSummary.employeeCount.toLocaleString('th-TH')} คน
+                        </p>
+                      </div>
+                      <div className="p-3.5 rounded-2xl bg-emerald-50/80 border border-emerald-200">
+                        <p className="text-[11px] font-bold text-emerald-700">
+                          ค่าเฉลี่ยเงินเดือน / คน
+                        </p>
+                        <p className="text-lg sm:text-xl font-extrabold text-emerald-800 mt-0.5 tabular-nums">
+                          {activeAverageSummary.avgBaseSalaryPerPerson.toLocaleString('th-TH')} ฿
+                        </p>
+                      </div>
+                      <div className="p-3.5 rounded-2xl bg-amber-50/80 border border-amber-200">
+                        <p className="text-[11px] font-bold text-amber-800">
+                          ค่าเฉลี่ยชั่วโมงทำงาน / คน
+                        </p>
+                        <p className="text-lg sm:text-xl font-extrabold text-amber-950 mt-0.5 tabular-nums">
+                          {activeAverageSummary.avgHoursPerPerson.toFixed(2)} ชม.
+                        </p>
+                      </div>
+                      <div className="p-3.5 rounded-2xl bg-indigo-50/70 border border-indigo-200">
+                        <p className="text-[11px] font-bold text-indigo-700">
+                          ค่าเฉลี่ยอัตราจ่าย / ชม.
+                        </p>
+                        <p className="text-lg sm:text-xl font-extrabold text-indigo-900 mt-0.5 tabular-nums">
+                          {activeAverageSummary.avgHourlyRate.toLocaleString('th-TH')} ฿/ชม.
+                        </p>
+                      </div>
+                    </div>
+
+                    {activeAverageSummary.roleAverages.length > 0 && (
+                      <div className="overflow-x-auto border border-amber-200/80 rounded-2xl">
+                        <table className="w-full text-left border-collapse text-xs">
+                          <thead>
+                            <tr className="bg-amber-50/70 border-b border-amber-200 text-red-900/70 font-bold">
+                              <th className="py-2.5 px-3">ตำแหน่ง & เงื่อนไข</th>
+                              <th className="py-2.5 px-3 text-center">จำนวนคน</th>
+                              <th className="py-2.5 px-3 text-right">ชม.รวม (เฉลี่ย/คน)</th>
+                              <th className="py-2.5 px-3 text-right">ยอดรวมตำแหน่ง</th>
+                              <th className="py-2.5 px-3 text-right">ค่าเฉลี่ยที่จ่ายได้/คน</th>
+                              <th className="py-2.5 px-3 text-right">ช่วงจ่ายจริง (ต่ำสุด–สูงสุด)</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-amber-100 bg-white">
+                            {activeAverageSummary.roleAverages.map((row) => (
+                              <tr key={row.roleName} className="hover:bg-amber-50/40">
+                                <td className="py-2.5 px-3">
+                                  <div className="font-extrabold text-red-950">
+                                    {row.roleName}
+                                  </div>
+                                  <div className="text-[11px] text-stone-500 tabular-nums">
+                                    ขั้นต่ำ {row.configuredMin.toLocaleString('th-TH')} ฿ ·{' '}
+                                    {row.configuredMax > 0
+                                      ? `สูงสุด ${row.configuredMax.toLocaleString('th-TH')} ฿`
+                                      : 'ไม่จำกัดสูงสุด'}{' '}
+                                    · ค่าเฉลี่ยช่วง{' '}
+                                    {row.configuredMidpointAvg.toLocaleString('th-TH')} ฿
+                                  </div>
+                                </td>
+                                <td className="py-2.5 px-3 text-center font-bold text-stone-700 tabular-nums">
+                                  {row.employeeCount} คน
+                                </td>
+                                <td className="py-2.5 px-3 text-right tabular-nums">
+                                  <span className="font-bold text-stone-800">
+                                    {row.totalHours.toFixed(2)} ชม.
+                                  </span>
+                                  <span className="block text-[10px] text-stone-500">
+                                    เฉลี่ย {row.avgHoursPerPerson.toFixed(2)} ชม./คน
+                                  </span>
+                                </td>
+                                <td className="py-2.5 px-3 text-right font-extrabold text-red-950 tabular-nums">
+                                  {row.totalPay.toLocaleString('th-TH')} ฿
+                                </td>
+                                <td className="py-2.5 px-3 text-right tabular-nums">
+                                  <span className="font-extrabold text-emerald-700">
+                                    {row.avgPayPerPerson.toLocaleString('th-TH')} ฿/คน
+                                  </span>
+                                  <span className="block text-[10px] text-stone-500">
+                                    เฉลี่ย {row.avgPayPerHour.toLocaleString('th-TH')} ฿/ชม.
+                                  </span>
+                                </td>
+                                <td className="py-2.5 px-3 text-right font-semibold text-stone-700 tabular-nums whitespace-nowrap">
+                                  {row.actualMinPay.toLocaleString('th-TH')} –{' '}
+                                  {row.actualMaxPay.toLocaleString('th-TH')} ฿
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* Weekly Payroll Summary Table (No role column, Sun-Sat summary, Admin Confirm to send to Summary) */}
                 <div className="bg-[#fffdf8] rounded-3xl border border-amber-300/70 p-6 shadow-xs space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1247,13 +1574,13 @@ export const WangdynastyView: React.FC<WangdynastyViewProps> = ({
                     </div>
                   </div>
 
-                  {/* Quick Weekly Summary Entry Form (No role input required in table) */}
+                  {/* Quick Weekly Summary Entry Form (with configurable role rule selection) */}
                   <form
                     onSubmit={handleManualSubmit}
                     className="p-4 rounded-2xl bg-amber-50/50 border border-amber-200/80 space-y-3"
                   >
                     <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
-                      <div className="sm:col-span-4">
+                      <div className="sm:col-span-3">
                         <label className="block text-[11px] font-bold text-slate-600 mb-1">
                           เลือกชื่อพนักงาน (จากฐานระบบ) *
                         </label>
@@ -1283,7 +1610,27 @@ export const WangdynastyView: React.FC<WangdynastyViewProps> = ({
                         )}
                       </div>
 
-                      <div className="sm:col-span-3">
+                      <div className="sm:col-span-2">
+                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                          ตำแหน่ง (เงื่อนไขคำนวณ)
+                        </label>
+                        <select
+                          value={manualRoleOverride}
+                          onChange={(e) => setManualRoleOverride(e.target.value)}
+                          className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-bold text-slate-900 focus:outline-none focus:border-slate-900"
+                        >
+                          <option value="">อัตโนมัติ ({resolvedManualRole})</option>
+                          {mergedRoleRules
+                            .filter((r) => r.enabled)
+                            .map((r) => (
+                              <option key={r.roleName} value={r.roleName}>
+                                {r.roleName}
+                              </option>
+                            ))}
+                        </select>
+                      </div>
+
+                      <div className="sm:col-span-2">
                         <label className="block text-[11px] font-bold text-slate-600 mb-1">
                           รอบสัปดาห์ (อา. - ส.)
                         </label>
@@ -1350,18 +1697,20 @@ export const WangdynastyView: React.FC<WangdynastyViewProps> = ({
 
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-2 border-t border-slate-200/80 text-slate-600">
                       <span>
+                        ตำแหน่งที่ใช้คำนวณ:{' '}
+                        <strong className="text-red-900">{resolvedManualRole}</strong> ·
                         ฐานเงินเดือนคำนวณได้:{' '}
-                        <strong className="text-slate-900">
+                        <strong className="text-slate-900 tabular-nums">
                           {previewBase.toLocaleString('th-TH')} ฿
                         </strong>{' '}
                         · Incentive:{' '}
-                        <strong className="text-amber-700">
+                        <strong className="text-amber-700 tabular-nums">
                           {Number(manualIncentive || 0).toLocaleString('th-TH')} ฿
                         </strong>
                       </span>
                       <span>
                         รวมรับสุทธิ:{' '}
-                        <strong className="text-emerald-700">
+                        <strong className="text-emerald-700 tabular-nums">
                           {previewNet.toLocaleString('th-TH')} ฿
                         </strong>
                       </span>
@@ -1779,6 +2128,360 @@ export const WangdynastyView: React.FC<WangdynastyViewProps> = ({
                 </div>
               </div>
             )}
+
+            {/* ==================== TAB 5: เงื่อนไขจ่ายเงิน (Admin Only) ==================== */}
+            {activeTab === 'role_rules' && isFullAdmin && (
+              <div className="space-y-6">
+                <div className="bg-[#fffdf8] rounded-3xl border border-amber-300/70 p-6 shadow-xs space-y-5">
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-amber-200/70 pb-4">
+                    <div className="flex items-center gap-3">
+                      <div className="w-11 h-11 rounded-2xl bg-red-800 text-amber-300 border border-amber-400/50 flex items-center justify-center shrink-0">
+                        <SlidersHorizontal className="w-6 h-6" />
+                      </div>
+                      <div>
+                        <h3 className="text-lg font-extrabold text-red-950">
+                          กำหนดเงื่อนไขการจ่ายเงินตามตำแหน่งงาน (ขั้นต่ำ / สูงสุด & ค่าเฉลี่ย)
+                        </h3>
+                        <p className="text-xs text-stone-500">
+                          กำหนดรูปแบบการคำนวณ ยอดจ่ายขั้นต่ำ ยอดจ่ายสูงสุด และชั่วโมงขั้นต่ำของแต่ละตำแหน่ง ระบบจะคิดค่าเฉลี่ยให้อัตโนมัติเมื่อกดคำนวณตามเงื่อนไข
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDraftRules(
+                            mergeRolePaymentRules(roles, getDefaultRolePaymentRules())
+                          );
+                          setRulesDirty(true);
+                        }}
+                        className="px-3.5 py-2.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-800 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>รีเซ็ตค่าเริ่มต้น</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isSavingRules}
+                        onClick={() => void handleSaveRulesClick(false)}
+                        className="px-4 py-2.5 rounded-xl bg-red-800 hover:bg-red-900 disabled:opacity-60 text-amber-100 border border-amber-400/50 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Save className="w-4 h-4" />
+                        <span>{isSavingRules ? 'กำลังบันทึก...' : 'บันทึกเงื่อนไข'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isSavingRules || isCalculatingPayroll}
+                        onClick={() => void handleSaveRulesClick(true)}
+                        className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-red-950 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                      >
+                        <Calculator className="w-4 h-4" />
+                        <span>บันทึก & คำนวณตามเงื่อนไขทันที</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {rulesDirty && (
+                    <div className="px-4 py-2.5 rounded-2xl bg-amber-50 border border-amber-300 text-xs font-bold text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        มีการแก้ไขเงื่อนไขที่ยังไม่ได้บันทึก กด &quot;บันทึกเงื่อนไข&quot; เพื่อใช้งานจริง
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDraftRules(mergedRoleRules);
+                          setRulesDirty(false);
+                        }}
+                        className="underline text-red-800 cursor-pointer"
+                      >
+                        ยกเลิกการแก้ไข
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+                    {draftRules.map((rule) => {
+                      const midAvg = getRuleMidpointAverage(rule);
+                      const hourlyAvg = getRuleHourlyAverage(rule);
+                      const sampleHours = [2, 4, 8, 12];
+
+                      return (
+                        <div
+                          key={rule.roleName}
+                          className={`rounded-2xl border p-5 space-y-4 transition-colors ${
+                            rule.enabled
+                              ? 'bg-white border-amber-200'
+                              : 'bg-stone-50/70 border-stone-200 opacity-85'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-amber-100">
+                            <div>
+                              <div className="flex items-center gap-2">
+                                <h4 className="text-base font-extrabold text-red-950">
+                                  {rule.roleName}
+                                </h4>
+                                <span
+                                  className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold ${
+                                    rule.enabled
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : 'bg-stone-200 text-stone-600'
+                                  }`}
+                                >
+                                  {rule.enabled ? 'เปิดคำนวณ' : 'ไม่คำนวณเงินเดือน'}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-stone-500 mt-0.5 tabular-nums">
+                                ค่าเฉลี่ยช่วง (ขั้นต่ำ+สูงสุด)÷2:{' '}
+                                <strong className="text-emerald-700">
+                                  {midAvg.toLocaleString('th-TH')} ฿
+                                </strong>{' '}
+                                · เฉลี่ย/ชม.:{' '}
+                                <strong className="text-indigo-800">
+                                  {hourlyAvg.toLocaleString('th-TH')} ฿/ชม.
+                                </strong>
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleUpdateDraftRule(rule.roleName, {
+                                  enabled: !rule.enabled,
+                                })
+                              }
+                              className={`px-3 py-1.5 rounded-xl text-xs font-extrabold border cursor-pointer ${
+                                rule.enabled
+                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                                  : 'bg-white text-stone-600 border-stone-300 hover:bg-stone-100'
+                              }`}
+                            >
+                              {rule.enabled ? '✓ เปิดใช้งานอยู่' : 'ปิดใช้งาน (กดเพื่อเปิด)'}
+                            </button>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                            <div className="sm:col-span-2">
+                              <label className="block text-[11px] font-bold text-stone-600 mb-1">
+                                รูปแบบการคำนวณเงินเดือน
+                              </label>
+                              <select
+                                value={rule.calcMode}
+                                disabled={!rule.enabled}
+                                onChange={(e) =>
+                                  handleUpdateDraftRule(rule.roleName, {
+                                    calcMode: e.target.value as RolePaymentCalcMode,
+                                  })
+                                }
+                                className="w-full rounded-xl border border-amber-200 bg-amber-50/40 px-3 py-2 text-xs font-bold text-red-950 focus:outline-none focus:border-red-800 disabled:opacity-60"
+                              >
+                                <option value="proportional_cap">
+                                  ตามสัดส่วนชั่วโมง (ชั่วโมง ÷ ชม.ฐาน × ฐานเงินเดือน คุมเพดานขั้นต่ำ/สูงสุด)
+                                </option>
+                                <option value="hourly">
+                                  รายชั่วโมง (ชั่วโมง × บาท/ชม. คุมเพดานขั้นต่ำ/สูงสุด)
+                                </option>
+                                <option value="min_max_avg">
+                                  จ่ายตามค่าเฉลี่ยช่วง ((ขั้นต่ำ + สูงสุด) ÷ 2)
+                                </option>
+                              </select>
+                            </div>
+
+                            {rule.calcMode === 'proportional_cap' && (
+                              <>
+                                <div>
+                                  <label className="block text-[11px] font-bold text-stone-600 mb-1">
+                                    ฐานเงินเดือน (฿)
+                                  </label>
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    step="1000"
+                                    disabled={!rule.enabled}
+                                    value={rule.baseSalary}
+                                    onChange={(e) =>
+                                      handleUpdateDraftRule(rule.roleName, {
+                                        baseSalary: Math.max(
+                                          0,
+                                          Number(e.target.value) || 0
+                                        ),
+                                      })
+                                    }
+                                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-bold text-slate-900 tabular-nums disabled:opacity-60"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[11px] font-bold text-stone-600 mb-1">
+                                    ชั่วโมงฐาน (ชม. ต่อ 1 ฐาน)
+                                  </label>
+                                  <input
+                                    type="number"
+                                    min="0.5"
+                                    step="0.5"
+                                    disabled={!rule.enabled}
+                                    value={rule.requiredHours}
+                                    onChange={(e) =>
+                                      handleUpdateDraftRule(rule.roleName, {
+                                        requiredHours: Math.max(
+                                          0.5,
+                                          Number(e.target.value) || 0.5
+                                        ),
+                                      })
+                                    }
+                                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-bold text-slate-900 tabular-nums disabled:opacity-60"
+                                  />
+                                </div>
+                              </>
+                            )}
+
+                            {rule.calcMode === 'hourly' && (
+                              <div className="sm:col-span-2">
+                                <label className="block text-[11px] font-bold text-stone-600 mb-1">
+                                  อัตราจ่ายรายชั่วโมง (฿ / ชม.)
+                                </label>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="100"
+                                  disabled={!rule.enabled}
+                                  value={rule.hourlyRate}
+                                  onChange={(e) =>
+                                    handleUpdateDraftRule(rule.roleName, {
+                                      hourlyRate: Math.max(
+                                        0,
+                                        Number(e.target.value) || 0
+                                      ),
+                                    })
+                                  }
+                                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-bold text-slate-900 tabular-nums disabled:opacity-60"
+                                />
+                              </div>
+                            )}
+
+                            {rule.calcMode === 'min_max_avg' && (
+                              <div className="sm:col-span-2 px-3 py-2 rounded-xl bg-emerald-50/70 border border-emerald-200 text-[11px] text-emerald-900 font-semibold">
+                                เมื่อถึงชั่วโมงขั้นต่ำ ระบบจะจ่ายตามค่าเฉลี่ยของช่วง{' '}
+                                <strong className="tabular-nums">
+                                  ({rule.minSalary.toLocaleString('th-TH')} +{' '}
+                                  {rule.maxSalary.toLocaleString('th-TH')}) ÷ 2 ={' '}
+                                  {midAvg.toLocaleString('th-TH')} ฿
+                                </strong>
+                              </div>
+                            )}
+
+                            <div>
+                              <label className="block text-[11px] font-bold text-stone-600 mb-1">
+                                ยอดจ่ายขั้นต่ำ (฿)
+                              </label>
+                              <input
+                                type="number"
+                                min="0"
+                                step="1000"
+                                disabled={!rule.enabled}
+                                value={rule.minSalary}
+                                onChange={(e) =>
+                                  handleUpdateDraftRule(rule.roleName, {
+                                    minSalary: Math.max(0, Number(e.target.value) || 0),
+                                  })
+                                }
+                                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-bold text-slate-900 tabular-nums disabled:opacity-60"
+                              />
+                            </div>
+
+                            <div>
+                              <label className="block text-[11px] font-bold text-stone-600 mb-1">
+                                ยอดจ่ายสูงสุด (฿, 0 = ไม่จำกัด)
+                              </label>
+                              <input
+                                type="number"
+                                min="0"
+                                step="1000"
+                                disabled={!rule.enabled}
+                                value={rule.maxSalary}
+                                onChange={(e) =>
+                                  handleUpdateDraftRule(rule.roleName, {
+                                    maxSalary: Math.max(0, Number(e.target.value) || 0),
+                                  })
+                                }
+                                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-bold text-slate-900 tabular-nums disabled:opacity-60"
+                              />
+                            </div>
+
+                            <div>
+                              <label className="block text-[11px] font-bold text-stone-600 mb-1">
+                                ชั่วโมงขั้นต่ำต่อสัปดาห์ (ชม.)
+                              </label>
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.5"
+                                disabled={!rule.enabled}
+                                value={rule.minHours}
+                                onChange={(e) =>
+                                  handleUpdateDraftRule(rule.roleName, {
+                                    minHours: Math.max(0, Number(e.target.value) || 0),
+                                  })
+                                }
+                                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-bold text-slate-900 tabular-nums disabled:opacity-60"
+                              />
+                            </div>
+
+                            <div>
+                              <label className="block text-[11px] font-bold text-stone-600 mb-1">
+                                หากทำงานไม่ถึงชั่วโมงขั้นต่ำ
+                              </label>
+                              <select
+                                value={rule.belowMinMode}
+                                disabled={!rule.enabled}
+                                onChange={(e) =>
+                                  handleUpdateDraftRule(rule.roleName, {
+                                    belowMinMode: e.target.value as 'zero' | 'prorate',
+                                  })
+                                }
+                                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-bold text-slate-900 disabled:opacity-60"
+                              >
+                                <option value="prorate">
+                                  คิดตามสัดส่วนชั่วโมงจริง (ไม่ล็อกขั้นต่ำ)
+                                </option>
+                                <option value="zero">ไม่ผ่านเกณฑ์ขั้นต่ำ (จ่าย 0 ฿)</option>
+                              </select>
+                            </div>
+                          </div>
+
+                          {/* Sample hours payout preview */}
+                          <div className="pt-3 border-t border-amber-100 space-y-1.5">
+                            <p className="text-[11px] font-bold text-stone-500">
+                              ตัวอย่างยอดคำนวณตามเงื่อนไขนี้:
+                            </p>
+                            <div className="grid grid-cols-4 gap-2">
+                              {sampleHours.map((h) => {
+                                const simPay = calculateWeeklyBaseSalary(
+                                  rule.roleName,
+                                  h,
+                                  [rule]
+                                );
+                                return (
+                                  <div
+                                    key={h}
+                                    className="px-2.5 py-1.5 rounded-xl bg-amber-50/60 border border-amber-200/70 text-center tabular-nums"
+                                  >
+                                    <span className="block text-[10px] font-bold text-stone-500">
+                                      {h} ชม.
+                                    </span>
+                                    <span className="text-xs font-extrabold text-red-950">
+                                      {simPay.toLocaleString('th-TH')} ฿
+                                    </span>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -1894,7 +2597,8 @@ export const WangdynastyView: React.FC<WangdynastyViewProps> = ({
                           ).length;
                         const roleBasePay = calculateWeeklyBaseSalary(
                           roleName,
-                          roleHours
+                          roleHours,
+                          mergedRoleRules
                         );
                         return (
                           <div
@@ -1993,7 +2697,7 @@ export const WangdynastyView: React.FC<WangdynastyViewProps> = ({
                     const calcStart = detailTarget.startKey || startDate;
                     const calcEnd = detailTarget.endKey || endDate;
                     setDetailTarget(null);
-                    onCalculateSalaryNow(calcStart, calcEnd, empName);
+                    void handleRunCalculateNow(calcStart, calcEnd, empName);
                   }}
                   className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-red-950 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
                 >

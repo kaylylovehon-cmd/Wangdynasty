@@ -1,11 +1,17 @@
 import type {
   MemberTierDef,
   MenuItem,
+  QuestDateScope,
+  RolePaymentRule,
+  ShopCartItem,
+  ShopOrder,
   StaffUser,
   StockItem,
   StockLogItem,
   StoreDef,
+  StoreQuestConfig,
   TropicalSetMenu,
+  WeeklyProfitShareRuleConfig,
 } from '../types';
 
 export const STORAGE_KEY = 'wangdynasty_mgmt_v4';
@@ -58,6 +64,189 @@ export const EMPLOYEE_JOB_ROLES: JobRoleConfig[] = [
   },
 ];
 
+export const BAG_UNIT_PRICE = 200;
+
+export const MEMBER_NEW_MENU_ID = 'pos_member_new';
+export const MEMBER_NEW_PRICE = 30000;
+export const MEMBER_RENEW_MENU_ID = 'pos_member_renew';
+export const MEMBER_RENEW_PRICE = 20000;
+
+export interface PosMemberMenuDef {
+  id: typeof MEMBER_NEW_MENU_ID | typeof MEMBER_RENEW_MENU_ID;
+  kind: 'new' | 'renew';
+  name: string;
+  price: number;
+  desc: string;
+}
+
+export const POS_MEMBER_MENUS: PosMemberMenuDef[] = [
+  {
+    id: MEMBER_NEW_MENU_ID,
+    kind: 'new',
+    name: 'Member ใหม่',
+    price: MEMBER_NEW_PRICE,
+    desc: 'สมัครสมาชิกใหม่ (ไม่นับรวมยอด POS ร้าน & Quest)',
+  },
+  {
+    id: MEMBER_RENEW_MENU_ID,
+    kind: 'renew',
+    name: 'ต่ออายุ Member',
+    price: MEMBER_RENEW_PRICE,
+    desc: 'ต่ออายุบัตรสมาชิก (ไม่นับรวมยอด POS ร้าน & Quest)',
+  },
+];
+
+export function getMemberPosItemKind(
+  item: Pick<ShopCartItem, 'menuId' | 'name'> | null | undefined
+): 'new' | 'renew' | null {
+  if (!item) return null;
+  const id = String(item.menuId || '').trim();
+  const name = String(item.name || '').trim();
+  if (id === MEMBER_NEW_MENU_ID || name === 'Member ใหม่') return 'new';
+  if (id === MEMBER_RENEW_MENU_ID || name === 'ต่ออายุ Member') return 'renew';
+  return null;
+}
+
+export function isMemberPosCartItem(
+  item: Pick<ShopCartItem, 'menuId' | 'name'> | null | undefined
+): boolean {
+  return getMemberPosItemKind(item) !== null;
+}
+
+export interface SplitShopOrderRevenueResult {
+  posStoreRevenue: number;
+  memberNewRevenue: number;
+  memberRenewRevenue: number;
+  memberTotalRevenue: number;
+  memberNewCount: number;
+  memberRenewCount: number;
+}
+
+export function splitShopOrderRevenue(
+  order: Pick<ShopOrder, 'items' | 'grandTotal'>
+): SplitShopOrderRevenueResult {
+  let memberNewRevenue = 0;
+  let memberRenewRevenue = 0;
+  let memberNewCount = 0;
+  let memberRenewCount = 0;
+
+  (order.items || []).forEach((item) => {
+    const kind = getMemberPosItemKind(item);
+    if (!kind) return;
+    const qty = Math.max(0, Number(item.qty || 0));
+    const lineTotal = Math.max(0, Number(item.unitPrice || 0)) * qty;
+    if (kind === 'new') {
+      memberNewRevenue += lineTotal;
+      memberNewCount += qty;
+    } else if (kind === 'renew') {
+      memberRenewRevenue += lineTotal;
+      memberRenewCount += qty;
+    }
+  });
+
+  const memberTotalRevenue = memberNewRevenue + memberRenewRevenue;
+  const posStoreRevenue = Math.max(
+    0,
+    Number(order.grandTotal || 0) - memberTotalRevenue
+  );
+
+  return {
+    posStoreRevenue,
+    memberNewRevenue,
+    memberRenewRevenue,
+    memberTotalRevenue,
+    memberNewCount,
+    memberRenewCount,
+  };
+}
+
+export interface WeeklyProfitShareRule {
+  storeId: string;
+  storeName: string;
+  recipients: string[];
+}
+
+export const WEEKLY_PROFIT_SHARE_RULES: WeeklyProfitShareRule[] = [
+  {
+    storeId: 'triad',
+    storeName: 'Triad',
+    recipients: ['Jacky Wang', 'Arthur Wang', 'Daruma Wang', 'Garret Wallenka'],
+  },
+  {
+    storeId: 'wigwam',
+    storeName: 'WigWam',
+    recipients: ['Jacky Wang', 'Breeze OceanSpring', 'PaoPei Wang', 'Arthur Wang'],
+  },
+  {
+    storeId: 'momo',
+    storeName: 'MoMo',
+    recipients: ['Jacky Wang', 'Alan Hawkins pinpolar'],
+  },
+  {
+    storeId: 'bean_machine',
+    storeName: 'Bean Machine',
+    recipients: ['Jacky Wang', 'Meanarin Wang', 'Kato Hoshi'],
+  },
+];
+
+export function buildEqualSplitPercents(count: number): number[] {
+  if (count <= 0) return [];
+  const base = Math.floor((100 / count) * 100) / 100;
+  const percents = Array.from({ length: count }, () => base);
+  const currentSum = Math.round(base * count * 100) / 100;
+  const diff = Math.round((100 - currentSum) * 100) / 100;
+  if (diff !== 0) {
+    percents[count - 1] = Math.round((percents[count - 1] + diff) * 100) / 100;
+  }
+  return percents;
+}
+
+export function getDefaultWeeklyShareRuleConfigs(): WeeklyProfitShareRuleConfig[] {
+  return WEEKLY_PROFIT_SHARE_RULES.map((rule) => {
+    const percents = buildEqualSplitPercents(rule.recipients.length);
+    return {
+      storeId: rule.storeId,
+      storeName: rule.storeName,
+      isEqualSplit: true,
+      recipients: rule.recipients.map((name, idx) => ({
+        name,
+        percent: percents[idx] ?? 0,
+      })),
+    };
+  });
+}
+
+export function normalizeAllowedStores(
+  rawAllowedStores?: unknown,
+  rawAllowedStore?: unknown
+): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  if (Array.isArray(rawAllowedStores)) {
+    rawAllowedStores.forEach((entry) => {
+      const id = String(entry || '').trim();
+      if (id && !seen.has(id)) {
+        seen.add(id);
+        result.push(id);
+      }
+    });
+  }
+  const single = String(rawAllowedStore || '').trim();
+  if (single && !seen.has(single)) {
+    seen.add(single);
+    result.push(single);
+  }
+  return result;
+}
+
+export function formatAllowedStoresLabel(storeIds: string[]): string {
+  if (!storeIds || storeIds.length === 0) return '';
+  const names = storeIds.map(
+    (id) => STOCK_STORES.find((s) => s.id === id)?.name || id
+  );
+  return `ดูงบกำไรขาดทุน ${names.join(', ')}`.slice(0, 120);
+}
+
 export const PRESET_STAFF_DIRECTORY: Omit<StaffUser, 'id'>[] = [
   {
     name: 'Alan Hawkins pinpolar',
@@ -70,6 +259,13 @@ export const PRESET_STAFF_DIRECTORY: Omit<StaffUser, 'id'>[] = [
   { name: 'Alessandra Montoy', role: 'ร้านอาหาร' },
   { name: 'Anchen De Morcerf', role: 'ร้านอาหาร' },
   { name: 'Apollow Genozide', role: 'ร้านอาหาร' },
+  {
+    name: 'Arthur Wang',
+    role: 'Admin',
+    pin: '2323',
+    accessType: 'full_admin',
+    accessLabel: 'เทียบเท่าแอดมิน (ทุกระบบ)',
+  },
   { name: 'August Reed', role: 'ร้านอาหาร' },
   { name: 'Austin henderson', role: 'ร้านอาหาร' },
   {
@@ -91,6 +287,13 @@ export const PRESET_STAFF_DIRECTORY: Omit<StaffUser, 'id'>[] = [
   { name: 'Casper Prescott', role: 'ร้านอาหาร' },
   { name: 'Cherryn Wyndermoor', role: 'ร้านอาหาร' },
   { name: 'Clare Lucie', role: 'ร้านอาหาร' },
+  {
+    name: 'Daruma Wang',
+    role: 'Admin',
+    pin: '2323',
+    accessType: 'full_admin',
+    accessLabel: 'เทียบเท่าแอดมิน (ทุกระบบ)',
+  },
   { name: 'Dwight Nolan', role: 'ร้านอาหาร' },
   { name: 'Francesco Ross', role: 'ร้านอาหาร' },
   { name: 'Frederick Cherman', role: 'ร้านอาหาร' },
@@ -135,12 +338,11 @@ export const PRESET_STAFF_DIRECTORY: Omit<StaffUser, 'id'>[] = [
   { name: 'Luna Quior', role: 'ร้านอาหาร' },
   { name: 'Matthew Westwood', role: 'ร้านอาหาร' },
   {
-    name: 'Meannarin Wang',
-    role: 'ร้านอาหาร',
+    name: 'Meanarin Wang',
+    role: 'Admin',
     pin: '2323',
-    accessType: 'pnl_store',
-    allowedStore: 'bean_machine',
-    accessLabel: 'ดูงบกำไรขาดทุน Bean Machine',
+    accessType: 'full_admin',
+    accessLabel: 'เทียบเท่าแอดมิน (ทุกระบบ)',
   },
   {
     name: 'Mingming Wang',
@@ -172,22 +374,273 @@ export const PRESET_STAFF_DIRECTORY: Omit<StaffUser, 'id'>[] = [
   { name: 'Victor', role: 'ร้านอาหาร' },
 ];
 
+export function getDefaultRolePaymentRules(): RolePaymentRule[] {
+  return [
+    {
+      roleName: 'บอดี้การ์ด',
+      enabled: true,
+      calcMode: 'proportional_cap',
+      baseSalary: 50000,
+      requiredHours: 4,
+      hourlyRate: 12500,
+      minHours: 0,
+      minSalary: 0,
+      maxSalary: 150000,
+      belowMinMode: 'prorate',
+    },
+    {
+      roleName: 'ร้านอาหาร',
+      enabled: true,
+      calcMode: 'proportional_cap',
+      baseSalary: 30000,
+      requiredHours: 4,
+      hourlyRate: 7500,
+      minHours: 0,
+      minSalary: 0,
+      maxSalary: 90000,
+      belowMinMode: 'prorate',
+    },
+    {
+      roleName: 'อู่ LS',
+      enabled: true,
+      calcMode: 'hourly',
+      baseSalary: 0,
+      requiredHours: 1,
+      hourlyRate: 2000,
+      minHours: 0,
+      minSalary: 0,
+      maxSalary: 0,
+      belowMinMode: 'prorate',
+    },
+    {
+      roleName: 'นักร้อง',
+      enabled: true,
+      calcMode: 'proportional_cap',
+      baseSalary: 50000,
+      requiredHours: 4,
+      hourlyRate: 12500,
+      minHours: 0,
+      minSalary: 0,
+      maxSalary: 150000,
+      belowMinMode: 'prorate',
+    },
+    {
+      roleName: 'Admin',
+      enabled: false,
+      calcMode: 'proportional_cap',
+      baseSalary: 0,
+      requiredHours: 4,
+      hourlyRate: 0,
+      minHours: 0,
+      minSalary: 0,
+      maxSalary: 0,
+      belowMinMode: 'prorate',
+    },
+  ];
+}
+
+export function buildDefaultRuleForRole(roleName: string): RolePaymentRule {
+  const clean = String(roleName || '').trim();
+  const defaults = getDefaultRolePaymentRules();
+  const preset = defaults.find(
+    (r) => r.roleName.toLowerCase() === clean.toLowerCase()
+  );
+  if (preset) return { ...preset };
+  const isAdmin = clean.toLowerCase() === 'admin' || clean === 'แอดมิน';
+  return {
+    roleName: clean,
+    enabled: !isAdmin,
+    calcMode: 'proportional_cap',
+    baseSalary: isAdmin ? 0 : 30000,
+    requiredHours: 4,
+    hourlyRate: isAdmin ? 0 : 7500,
+    minHours: 0,
+    minSalary: 0,
+    maxSalary: isAdmin ? 0 : 90000,
+    belowMinMode: 'prorate',
+  };
+}
+
+export function sanitizeRolePaymentRule(raw: Partial<RolePaymentRule> & { roleName: string }): RolePaymentRule {
+  const fallback = buildDefaultRuleForRole(raw.roleName);
+  const num = (v: unknown, def: number) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 ? n : def;
+  };
+  const calcMode =
+    raw.calcMode === 'hourly' ||
+    raw.calcMode === 'min_max_avg' ||
+    raw.calcMode === 'proportional_cap'
+      ? raw.calcMode
+      : fallback.calcMode;
+  return {
+    roleName: String(raw.roleName || fallback.roleName).trim(),
+    enabled: typeof raw.enabled === 'boolean' ? raw.enabled : fallback.enabled,
+    calcMode,
+    baseSalary: Math.round(num(raw.baseSalary, fallback.baseSalary)),
+    requiredHours: Math.max(0.5, num(raw.requiredHours, fallback.requiredHours || 4)),
+    hourlyRate: Math.round(num(raw.hourlyRate, fallback.hourlyRate)),
+    minHours: num(raw.minHours, fallback.minHours),
+    minSalary: Math.round(num(raw.minSalary, fallback.minSalary)),
+    maxSalary: Math.round(num(raw.maxSalary, fallback.maxSalary)),
+    belowMinMode: raw.belowMinMode === 'zero' ? 'zero' : 'prorate',
+  };
+}
+
+export function mergeRolePaymentRules(
+  roles: string[] = [],
+  savedRules: RolePaymentRule[] = []
+): RolePaymentRule[] {
+  const defaultList = getDefaultRolePaymentRules();
+  const allRoleNames = Array.from(
+    new Set([
+      ...defaultList.map((r) => r.roleName),
+      ...(roles || []).map((r) => String(r || '').trim()).filter(Boolean),
+      ...(savedRules || []).map((r) => String(r?.roleName || '').trim()).filter(Boolean),
+    ])
+  );
+
+  const savedMap = new Map<string, RolePaymentRule>();
+  (savedRules || []).forEach((r) => {
+    const clean = String(r?.roleName || '').trim();
+    if (clean) {
+      savedMap.set(clean.toLowerCase(), sanitizeRolePaymentRule({ ...r, roleName: clean }));
+    }
+  });
+
+  return allRoleNames.map((name) => {
+    const found = savedMap.get(name.toLowerCase());
+    return found ? found : buildDefaultRuleForRole(name);
+  });
+}
+
+export function getRuleMidpointAverage(rule: RolePaymentRule): number {
+  const minPay = Math.max(0, Number(rule.minSalary) || 0);
+  const maxPay = Math.max(0, Number(rule.maxSalary) || 0);
+  if (maxPay > 0) {
+    const upper = Math.max(minPay, maxPay);
+    return Math.round((minPay + upper) / 2);
+  }
+  if (minPay > 0) return Math.round(minPay);
+  if (rule.calcMode === 'hourly') return Math.round(Number(rule.hourlyRate) || 0);
+  return Math.round(Number(rule.baseSalary) || 0);
+}
+
+export function getRuleHourlyAverage(rule: RolePaymentRule): number {
+  if (!rule.enabled) return 0;
+  if (rule.calcMode === 'hourly') {
+    return Math.round((Number(rule.hourlyRate) || 0) * 100) / 100;
+  }
+  if (rule.calcMode === 'min_max_avg') {
+    const mid = getRuleMidpointAverage(rule);
+    const hrs = Math.max(1, Number(rule.minHours) || Number(rule.requiredHours) || 4);
+    return Math.round((mid / hrs) * 100) / 100;
+  }
+  const req = Math.max(0.5, Number(rule.requiredHours) || 4);
+  return Math.round(((Number(rule.baseSalary) || 0) / req) * 100) / 100;
+}
+
+export function formatRoleRuleSummaryLabel(rule: RolePaymentRule): string {
+  if (!rule.enabled) return 'ปิดคำนวณเงินเดือน';
+  const minTxt = rule.minSalary > 0 ? `ขั้นต่ำ ${rule.minSalary.toLocaleString('th-TH')}` : 'ไม่มีขั้นต่ำ';
+  const maxTxt = rule.maxSalary > 0 ? `สูงสุด ${rule.maxSalary.toLocaleString('th-TH')}` : 'ไม่จำกัดสูงสุด';
+  const midAvg = getRuleMidpointAverage(rule);
+  if (rule.calcMode === 'min_max_avg') {
+    return `เฉลี่ยช่วง (${minTxt} · ${maxTxt}) = ${midAvg.toLocaleString('th-TH')} ฿`;
+  }
+  if (rule.calcMode === 'hourly') {
+    return `${rule.hourlyRate.toLocaleString('th-TH')} ฿/ชม. (${minTxt} · ${maxTxt})`;
+  }
+  return `ฐาน ${rule.baseSalary.toLocaleString('th-TH')} / ${rule.requiredHours} ชม. (${minTxt} · ${maxTxt})`;
+}
+
+export function resolveRolePaymentRule(
+  roleNameOrId: string,
+  rolePaymentRules?: RolePaymentRule[]
+): RolePaymentRule | null {
+  const raw = String(roleNameOrId || '').trim();
+  if (!raw) return null;
+  const legacyCfg = EMPLOYEE_JOB_ROLES.find(
+    (r) => r.name.toLowerCase() === raw.toLowerCase() || r.id.toLowerCase() === raw.toLowerCase()
+  );
+  const lookupName = legacyCfg ? legacyCfg.name : raw;
+  const rules =
+    rolePaymentRules && rolePaymentRules.length > 0
+      ? rolePaymentRules
+      : getDefaultRolePaymentRules();
+  const matched = rules.find(
+    (r) => r.roleName.trim().toLowerCase() === lookupName.toLowerCase()
+  );
+  if (matched) return matched;
+  if (legacyCfg) return buildDefaultRuleForRole(legacyCfg.name);
+  return null;
+}
+
 export function getJobRoleConfig(roleNameOrId: string): JobRoleConfig {
   const val = String(roleNameOrId || '').trim();
   return EMPLOYEE_JOB_ROLES.find((r) => r.name === val || r.id === val) || EMPLOYEE_JOB_ROLES[0];
 }
 
-export function calculateWeeklyBaseSalary(roleNameOrId: string, hoursWorked: number): number {
-  const roleCfg = getJobRoleConfig(roleNameOrId);
+export function calculateWeeklyBaseSalary(
+  roleNameOrId: string,
+  hoursWorked: number,
+  rolePaymentRules?: RolePaymentRule[]
+): number {
   const hrs = Math.max(0, Number(hoursWorked) || 0);
-  if (roleCfg.type === 'hourly') {
-    return Math.round(hrs * (roleCfg.hourlyRate ?? 2000));
+  if (hrs <= 0) return 0;
+
+  const rule = resolveRolePaymentRule(roleNameOrId, rolePaymentRules);
+  if (!rule) {
+    // Fallback for unknown legacy calls when custom rules list doesn't include role
+    const roleCfg = getJobRoleConfig(roleNameOrId);
+    if (roleCfg.type === 'hourly') {
+      return Math.round(hrs * (roleCfg.hourlyRate ?? 2000));
+    }
+    const req = roleCfg.requiredHours ?? 4;
+    const base = roleCfg.baseSalary ?? 50000;
+    const max = roleCfg.maxSalary ?? 150000;
+    return Math.round(Math.min(max, (hrs / req) * base));
   }
-  const req = roleCfg.requiredHours ?? 4;
-  const base = roleCfg.baseSalary ?? 50000;
-  const max = roleCfg.maxSalary ?? 150000;
-  const proportional = (hrs / req) * base;
-  return Math.round(Math.min(max, proportional));
+
+  if (!rule.enabled) return 0;
+
+  const minHours = Math.max(0, Number(rule.minHours) || 0);
+  const minPay = Math.max(0, Number(rule.minSalary) || 0);
+  const maxPayRaw = Math.max(0, Number(rule.maxSalary) || 0);
+  const effectiveMax = maxPayRaw > 0 ? Math.max(minPay, maxPayRaw) : 0;
+
+  const computeRaw = (): number => {
+    if (rule.calcMode === 'hourly') {
+      return hrs * Math.max(0, Number(rule.hourlyRate) || 0);
+    }
+    if (rule.calcMode === 'min_max_avg') {
+      const mid =
+        effectiveMax > 0 ? (minPay + effectiveMax) / 2 : minPay;
+      if (minHours > 0 && hrs < minHours) {
+        return (hrs / minHours) * mid;
+      }
+      return mid;
+    }
+    const req = Math.max(0.5, Number(rule.requiredHours) || 4);
+    const base = Math.max(0, Number(rule.baseSalary) || 0);
+    return (hrs / req) * base;
+  };
+
+  if (minHours > 0 && hrs < minHours) {
+    if (rule.belowMinMode === 'zero') {
+      return 0;
+    }
+    const prorated = computeRaw();
+    const capped = effectiveMax > 0 ? Math.min(effectiveMax, prorated) : prorated;
+    return Math.round(Math.max(0, capped));
+  }
+
+  const rawPay = computeRaw();
+  let bounded = Math.max(minPay, rawPay);
+  if (effectiveMax > 0) {
+    bounded = Math.min(effectiveMax, bounded);
+  }
+  return Math.round(Math.max(0, bounded));
 }
 
 export const STOCK_STORES: StoreDef[] = [
@@ -256,6 +709,84 @@ export const STOCK_STORES: StoreDef[] = [
     vatExempt: false,
   },
 ];
+
+export function buildDefaultQuestConfigForStore(store: StoreDef): StoreQuestConfig {
+  return {
+    storeId: store.id,
+    storeName: store.name,
+    enabled: false,
+    targetAmount: 100000,
+    title: 'เป้าหมายยอดขายหน้าร้าน POS',
+    dateScope: 'week',
+    startDate: '',
+    endDate: '',
+    updatedBy: '',
+    updatedAtIso: '',
+  };
+}
+
+export function sanitizeStoreQuestConfig(
+  raw: Partial<StoreQuestConfig> & { storeId: string }
+): StoreQuestConfig {
+  const storeObj =
+    STOCK_STORES.find((s) => s.id === raw.storeId) || {
+      id: raw.storeId,
+      name: raw.storeName || raw.storeId,
+      icon: '🏪',
+      logo: '',
+      desc: '',
+      vatExempt: false,
+    };
+  const scopeRaw = raw.dateScope;
+  const validScope: QuestDateScope =
+    scopeRaw === 'today' ||
+    scopeRaw === 'week' ||
+    scopeRaw === 'month' ||
+    scopeRaw === 'all' ||
+    scopeRaw === 'custom'
+      ? scopeRaw
+      : 'week';
+
+  const targetNum = Number(raw.targetAmount);
+  const safeTarget =
+    Number.isFinite(targetNum) && targetNum >= 0
+      ? Math.min(1000000000, Math.round(targetNum))
+      : 100000;
+
+  return {
+    storeId: storeObj.id,
+    storeName: String(raw.storeName || storeObj.name).trim().slice(0, 120),
+    enabled: Boolean(raw.enabled),
+    targetAmount: safeTarget,
+    title:
+      String(raw.title || 'เป้าหมายยอดขายหน้าร้าน POS').trim().slice(0, 120) ||
+      'เป้าหมายยอดขายหน้าร้าน POS',
+    dateScope: validScope,
+    startDate: String(raw.startDate || '').slice(0, 32),
+    endDate: String(raw.endDate || '').slice(0, 32),
+    updatedBy: String(raw.updatedBy || '').slice(0, 120),
+    updatedAtIso: String(raw.updatedAtIso || '').slice(0, 64),
+  };
+}
+
+export function getDefaultQuestConfigs(): StoreQuestConfig[] {
+  return STOCK_STORES.map((s) => buildDefaultQuestConfigForStore(s));
+}
+
+export function mergeQuestConfigs(
+  savedConfigs: Partial<StoreQuestConfig>[] = []
+): StoreQuestConfig[] {
+  const savedMap = new Map<string, StoreQuestConfig>();
+  (savedConfigs || []).forEach((cfg) => {
+    const sid = String(cfg?.storeId || '').trim();
+    if (sid) {
+      savedMap.set(sid, sanitizeStoreQuestConfig({ ...cfg, storeId: sid }));
+    }
+  });
+  return STOCK_STORES.map(
+    (s) => savedMap.get(s.id) || buildDefaultQuestConfigForStore(s)
+  );
+}
 
 export const STOCK_CATALOG: StockItem[] = [
   { id: 'fresh_meat_pack', name: 'Fresh Meat Pack', price: 200, category: 'เนื้อสัตว์', icon: '🥩' },
@@ -1153,10 +1684,27 @@ function getAudioContext(): AudioContext | null {
   return sharedAudioCtx;
 }
 
-export function playSoftClickSound(): void {
+function runWithAudioContext(fn: (ctx: AudioContext) => void): void {
   try {
     const ctx = getAudioContext();
     if (!ctx) return;
+    if (ctx.state === 'suspended') {
+      void ctx
+        .resume()
+        .then(() => {
+          fn(ctx);
+        })
+        .catch(() => {});
+      return;
+    }
+    fn(ctx);
+  } catch {
+    // ignore audio error
+  }
+}
+
+export function playSoftClickSound(): void {
+  runWithAudioContext((ctx) => {
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'sine';
@@ -1168,9 +1716,7 @@ export function playSoftClickSound(): void {
     gain.connect(ctx.destination);
     osc.start();
     osc.stop(ctx.currentTime + 0.04);
-  } catch {
-    // ignore audio error
-  }
+  });
 }
 
 export function unlockAudioContext(): void {
@@ -1178,9 +1724,7 @@ export function unlockAudioContext(): void {
 }
 
 export function playKitchenOrderChime(): void {
-  try {
-    const ctx = getAudioContext();
-    if (!ctx) return;
+  runWithAudioContext((ctx) => {
     // Clear 3-note restaurant kitchen bell chime (E5 -> G5 -> C6)
     const notes = [659.25, 783.99, 1046.5];
     notes.forEach((freq, idx) => {
@@ -1190,14 +1734,33 @@ export function playKitchenOrderChime(): void {
       const start = ctx.currentTime + idx * 0.13;
       osc.frequency.setValueAtTime(freq, start);
       gain.gain.setValueAtTime(0.001, start);
-      gain.gain.linearRampToValueAtTime(0.22, start + 0.02);
+      gain.gain.linearRampToValueAtTime(0.24, start + 0.02);
       gain.gain.exponentialRampToValueAtTime(0.001, start + 0.52);
       osc.connect(gain);
       gain.connect(ctx.destination);
       osc.start(start);
       osc.stop(start + 0.55);
     });
-  } catch {
-    // ignore audio error
-  }
+  });
+}
+
+export function playPosOrderSentChime(): void {
+  runWithAudioContext((ctx) => {
+    // Crisp 3-note POS order confirmation bell chime (G5 -> B5 -> D6)
+    const notes = [783.99, 987.77, 1174.66];
+    notes.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      const start = ctx.currentTime + idx * 0.11;
+      osc.frequency.setValueAtTime(freq, start);
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.linearRampToValueAtTime(0.22, start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.48);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.5);
+    });
+  });
 }

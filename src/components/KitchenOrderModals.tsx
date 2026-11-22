@@ -9,8 +9,11 @@ import {
   X,
 } from 'lucide-react';
 import {
+  BAG_UNIT_PRICE,
   MEMBER_TIERS,
+  POS_MEMBER_MENUS,
   getMemberDaysRemaining,
+  isMemberPosCartItem,
 } from '../data/catalogs';
 import type {
   Member,
@@ -29,6 +32,8 @@ export interface KitchenOrderEditPayload {
   subtotal: number;
   discountAmount: number;
   grandTotal: number;
+  bagCount: number;
+  bagCost: number;
 }
 
 export const KitchenEditOrderModal: React.FC<{
@@ -58,12 +63,14 @@ export const KitchenEditOrderModal: React.FC<{
   const [memberSearch, setMemberSearch] = useState('');
   const [showAddMenuSection, setShowAddMenuSection] = useState(false);
   const [menuSearch, setMenuSearch] = useState('');
+  const [bagCount, setBagCount] = useState(0);
 
   useEffect(() => {
     if (!open || !order) return;
     setCustomerName(order.customerName || '');
     setMemberId(String(order.memberId || ''));
     setItems(structuredClone(order.items || []));
+    setBagCount(Math.max(0, Number(order.bagCount || 0)));
     const pct = Number(order.discountPercent || 0);
     setDiscountPercent(pct);
     const lbl = String(order.discountLabel || '');
@@ -100,12 +107,26 @@ export const KitchenEditOrderModal: React.FC<{
     ? MEMBER_TIERS.find((t) => t.id === selectedMember.tier) || MEMBER_TIERS[0]
     : null;
 
-  const subtotal = items.reduce(
-    (sum, item) => sum + Number(item.unitPrice || 0) * Number(item.qty || 0),
+  const foodSubtotal = items.reduce(
+    (sum, item) =>
+      isMemberPosCartItem(item)
+        ? sum
+        : sum + Number(item.unitPrice || 0) * Number(item.qty || 0),
     0
   );
-  const discountAmount = Math.round(subtotal * (discountPercent / 100));
-  const grandTotal = Math.max(0, subtotal - discountAmount);
+  const memberSubtotal = items.reduce(
+    (sum, item) =>
+      isMemberPosCartItem(item)
+        ? sum + Number(item.unitPrice || 0) * Number(item.qty || 0)
+        : sum,
+    0
+  );
+  const subtotal = foodSubtotal + memberSubtotal;
+  const discountAmount = Math.round(foodSubtotal * (discountPercent / 100));
+  const safeBagCount = Math.max(0, Math.min(10000, Math.floor(Number(bagCount || 0))));
+  const bagFee = safeBagCount * BAG_UNIT_PRICE;
+  const posStoreTotal = Math.max(0, foodSubtotal - discountAmount) + bagFee;
+  const grandTotal = posStoreTotal + memberSubtotal;
 
   const stepItemQty = (uid: number, delta: number) => {
     setItems((prev) =>
@@ -127,7 +148,7 @@ export const KitchenEditOrderModal: React.FC<{
     );
   };
 
-  const addMenuToBill = (m: MenuItem) => {
+  const addMenuToBill = (m: Pick<MenuItem, 'id' | 'name' | 'image' | 'price'>) => {
     setItems((prev) => {
       const idx = prev.findIndex((c) => c.menuId === m.id && !c.isSet);
       if (idx >= 0) {
@@ -172,6 +193,7 @@ export const KitchenEditOrderModal: React.FC<{
       discountPreset === 'staff'
         ? `ส่วนลดพนักงาน ${discountPercent}%`
         : `${discountPercent}%`;
+    const safeBagCount = Math.max(0, Math.min(10000, Math.floor(Number(bagCount || 0))));
     onSaveEdit(order.id, {
       customerName: customerName.trim() || 'ลูกค้าทั่วไป',
       memberId,
@@ -181,6 +203,8 @@ export const KitchenEditOrderModal: React.FC<{
       subtotal,
       discountAmount,
       grandTotal,
+      bagCount: safeBagCount,
+      bagCost: safeBagCount * BAG_UNIT_PRICE,
     });
   };
 
@@ -374,6 +398,26 @@ export const KitchenEditOrderModal: React.FC<{
                   />
                 </div>
                 <div className="max-h-40 overflow-y-auto flex flex-wrap gap-1.5">
+                  {POS_MEMBER_MENUS.map((mm) => (
+                    <button
+                      key={mm.id}
+                      type="button"
+                      onClick={() =>
+                        addMenuToBill({
+                          id: mm.id,
+                          name: mm.name,
+                          image: 'https://i.postimg.cc/MZhryJfC/image.png',
+                          price: mm.price,
+                        })
+                      }
+                      className="px-2.5 py-1.5 rounded-xl bg-[#240707] hover:bg-red-900 text-amber-300 border border-amber-400/50 text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Crown className="w-3 h-3 text-amber-400" />
+                      <span>
+                        {mm.name} ({mm.price.toLocaleString('th-TH')} ฿)
+                      </span>
+                    </button>
+                  ))}
                   {filteredSetMenus.map((s) => (
                     <button
                       key={s.id}
@@ -534,26 +578,100 @@ export const KitchenEditOrderModal: React.FC<{
             </div>
           </div>
 
+          {/* Bag Control */}
+          <div className="pt-2 border-t border-amber-200/80">
+            <div className="rounded-2xl border border-amber-300 bg-amber-50/70 p-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-extrabold text-red-950">
+                  🛍️ ถุง (ใบละ {BAG_UNIT_PRICE})
+                </p>
+                <p className="text-[11px] text-stone-500">
+                  รวมยอดค่าถุงเข้าบิล (ส่วนลดคิดเฉพาะค่าอาหาร ไม่ลดถุง) และบันทึกเป็นต้นทุนถุงในงบ
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setBagCount((c) => Math.max(0, c - 1))}
+                  className="w-7 h-7 rounded-lg bg-white border border-amber-300 font-extrabold text-xs cursor-pointer"
+                >
+                  -
+                </button>
+                <input
+                  type="number"
+                  min="0"
+                  max="10000"
+                  value={bagCount}
+                  onChange={(e) =>
+                    setBagCount(Math.max(0, Math.min(10000, Math.floor(Number(e.target.value) || 0))))
+                  }
+                  className="w-16 text-center rounded-lg border border-amber-300 bg-white px-2 py-1 text-xs font-extrabold text-red-950 tabular-nums"
+                />
+                <button
+                  type="button"
+                  onClick={() => setBagCount((c) => Math.min(10000, c + 1))}
+                  className="w-7 h-7 rounded-lg bg-red-800 text-amber-200 font-extrabold text-xs cursor-pointer"
+                >
+                  +
+                </button>
+              </div>
+            </div>
+          </div>
+
           {/* Summary Box */}
           <div className="rounded-2xl bg-[#240707] text-amber-50 border border-amber-500/40 p-4 space-y-1.5 text-xs">
             <div className="flex justify-between text-amber-200/80">
-              <span>ยอดรวมก่อนลด</span>
+              <span>ยอดอาหาร / เซ็ท (ก่อนลด)</span>
               <span className="font-bold tabular-nums">
-                {subtotal.toLocaleString('th-TH')} ฿
+                {foodSubtotal.toLocaleString('th-TH')} ฿
               </span>
             </div>
             <div className="flex justify-between text-rose-300">
-              <span>ส่วนลด ({discountPercent}%)</span>
+              <span>ส่วนลดเฉพาะค่าอาหาร ({discountPercent}%)</span>
               <span className="font-bold tabular-nums">
                 -{discountAmount.toLocaleString('th-TH')} ฿
               </span>
             </div>
+            {safeBagCount > 0 && (
+              <div className="flex justify-between text-amber-200">
+                <span>ถุง (ใบละ {BAG_UNIT_PRICE}) × {safeBagCount} ใบ</span>
+                <span className="font-bold tabular-nums">
+                  +{bagFee.toLocaleString('th-TH')} ฿
+                </span>
+              </div>
+            )}
+            {memberSubtotal > 0 && (
+              <div className="flex justify-between text-amber-300">
+                <span>ยอด Member (ไม่ลด · ไม่รวม POS ร้าน)</span>
+                <span className="font-bold tabular-nums">
+                  +{memberSubtotal.toLocaleString('th-TH')} ฿
+                </span>
+              </div>
+            )}
             <div className="flex justify-between items-center pt-2 border-t border-amber-500/30">
-              <span className="font-extrabold text-sm text-amber-200">ยอดชำระสุทธิ</span>
+              <span className="font-extrabold text-sm text-amber-200">
+                ยอดรวมสุทธิในบิล
+              </span>
               <span className="font-extrabold text-xl text-amber-400 tabular-nums">
                 {grandTotal.toLocaleString('th-TH')} ฿
               </span>
             </div>
+            {memberSubtotal > 0 && (
+              <div className="flex justify-between items-center pt-1.5 border-t border-amber-500/20 text-[11px] text-emerald-300">
+                <span>ยอดนับเข้า POS ร้าน &amp; Quest</span>
+                <span className="font-extrabold tabular-nums">
+                  {posStoreTotal.toLocaleString('th-TH')} ฿
+                </span>
+              </div>
+            )}
+            {safeBagCount > 0 && (
+              <div className="flex justify-between items-center pt-1.5 border-t border-amber-500/20 text-[11px] text-amber-300/90">
+                <span>ต้นทุนถุง ({safeBagCount} ใบ · บันทึกค่าใช้จ่ายร้าน)</span>
+                <span className="font-bold tabular-nums">
+                  -{bagFee.toLocaleString('th-TH')} ฿
+                </span>
+              </div>
+            )}
           </div>
 
           <div className="flex items-center justify-end gap-2 pt-1">
