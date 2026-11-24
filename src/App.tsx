@@ -269,6 +269,9 @@ export default function App() {
     useState<ShopOrder | null>(null);
 
   // Stock Receipt & AI Modal state
+  const [stockEventPurchaseByStore, setStockEventPurchaseByStore] = useState<
+    Record<string, boolean>
+  >({});
   const [pendingStockDraft, setPendingStockDraft] = useState<StockLog | null>(null);
   const [receiptModalState, setReceiptModalState] = useState<{
     open: boolean;
@@ -2489,6 +2492,8 @@ export default function App() {
       timeStyle: 'short',
     });
 
+    const isEventPurchase = Boolean(stockEventPurchaseByStore[storeId]);
+
     const draft: StockLog = {
       id: createUniqueIntId(),
       storeId,
@@ -2501,6 +2506,7 @@ export default function App() {
       totalPieces,
       grandTotal,
       pendingDelete: false,
+      isEventPurchase,
     };
     draft.receiptDataUrl = buildStockReceiptCanvasDataUrl({
       ...draft,
@@ -2511,10 +2517,14 @@ export default function App() {
     setPendingStockDraft(draft);
     setReceiptModalState({
       open: true,
-      title: 'ตรวจสอบใบสรุปรายการวัตถุดิบ',
-      subtitle: vatExempt
-        ? 'ยกเว้นภาษี 5% (LS) · ตรวจสอบรายการให้ถูกต้อง กดยืนยันอีกครั้งเพื่อบันทึกและคัดลอกรูปภาพ'
-        : `รวมภาษี 5% (+${vatAmount.toLocaleString('th-TH')} ฿) แล้ว · ตรวจสอบรายการให้ถูกต้อง กดยืนยันอีกครั้งเพื่อบันทึกและคัดลอกรูปภาพ`,
+      title: isEventPurchase
+        ? 'ตรวจสอบใบสรุปรายการวัตถุดิบ (ซื้อออก Event)'
+        : 'ตรวจสอบใบสรุปรายการวัตถุดิบ',
+      subtitle: `${isEventPurchase ? 'ซื้อออก Event (ไม่คำนวณเข้าต้นทุนร้าน) · ' : ''}${
+        vatExempt
+          ? 'ยกเว้นภาษี 5% (LS) · ตรวจสอบรายการให้ถูกต้อง กดยืนยันอีกครั้งเพื่อบันทึกและคัดลอกรูปภาพ'
+          : `รวมภาษี 5% (+${vatAmount.toLocaleString('th-TH')} ฿) แล้ว · ตรวจสอบรายการให้ถูกต้อง กดยืนยันอีกครั้งเพื่อบันทึกและคัดลอกรูปภาพ`
+      }`,
       imageUrl: draft.receiptDataUrl,
       isPreviewConfirm: true,
     });
@@ -2529,6 +2539,10 @@ export default function App() {
       ...prev,
       stockQuantities: { ...prev.stockQuantities, [draft.storeId]: {} },
       stockMenuCounts: { ...prev.stockMenuCounts, [draft.storeId]: {} },
+    }));
+    setStockEventPurchaseByStore((prev) => ({
+      ...prev,
+      [draft.storeId]: false,
     }));
     setPendingStockDraft(null);
     setReceiptModalState((prev) => ({ ...prev, open: false }));
@@ -2547,6 +2561,7 @@ export default function App() {
       totalPieces: draft.totalPieces,
       grandTotal: draft.grandTotal,
       pendingDelete: false,
+      isEventPurchase: Boolean(draft.isEventPurchase),
       actorUid: getStaffActorId(appState.currentUser?.name || draft.requester),
       serverCreatedAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -3401,6 +3416,18 @@ export default function App() {
             customStockItems={appState.customStockItems}
             menuPriceOverrides={appState.menuPriceOverrides}
             currentUserName={appState.currentUser?.name || ''}
+            isEventPurchase={Boolean(
+              appState.activeStockStore &&
+                stockEventPurchaseByStore[appState.activeStockStore]
+            )}
+            onToggleEventPurchase={() => {
+              const storeId = appState.activeStockStore;
+              if (!storeId) return;
+              setStockEventPurchaseByStore((prev) => ({
+                ...prev,
+                [storeId]: !prev[storeId],
+              }));
+            }}
             onOpenStoreLanding={() =>
               setAppState((prev) => ({ ...prev, activeStockStore: '' }))
             }
@@ -3479,6 +3506,10 @@ export default function App() {
                 ...prev,
                 stockQuantities: { ...prev.stockQuantities, [storeId]: {} },
                 stockMenuCounts: { ...prev.stockMenuCounts, [storeId]: {} },
+              }));
+              setStockEventPurchaseByStore((prev) => ({
+                ...prev,
+                [storeId]: false,
               }));
               showToast('รีเฟรชเคลียร์จำนวนรายการทั้งหมดเรียบร้อยแล้ว', 'info');
             }}
@@ -4039,7 +4070,7 @@ export default function App() {
                   };
                 });
                 showToast(
-                  `ยืนยันบันทึกสรุปงบกำไรขาดทุนรอบรายสัปดาห์ (${rangeLabel}) ลงระบบเรียบร้อยแล้ว`,
+                  `ยืนยันบันทึกงบกำไรขาดทุน Week (${rangeLabel}) ลงระบบเรียบร้อยแล้ว`,
                   'success'
                 );
                 return true;

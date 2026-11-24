@@ -212,7 +212,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'workspaceId', 'id', 'storeId', 'storeName', 'vatExempt', 'requester',
           'dateTime', 'createdAt', 'items', 'totalPieces', 'grandTotal',
-          'pendingDelete', 'receiptDataUrl', 'actorUid', 'serverCreatedAt', 'updatedAt'
+          'pendingDelete', 'isEventPurchase', 'receiptDataUrl', 'actorUid', 'serverCreatedAt', 'updatedAt'
         ])
         && isValidWorkspaceId(data)
         && data.id is number
@@ -227,6 +227,7 @@ service cloud.firestore {
         && data.totalPieces is number && data.totalPieces >= 0
         && data.grandTotal is number && data.grandTotal >= 0
         && data.pendingDelete is bool
+        && (!data.keys().hasAny(['isEventPurchase']) || data.isEventPurchase is bool)
         && (!data.keys().hasAny(['receiptDataUrl']) || (data.receiptDataUrl is string && data.receiptDataUrl.size() <= 400000))
         && data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128
         && data.serverCreatedAt is timestamp

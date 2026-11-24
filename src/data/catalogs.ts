@@ -1233,6 +1233,7 @@ export function buildStockReceiptCanvasDataUrl(payload: {
   vatAmount?: number;
   grandTotal: number;
   vatExempt: boolean;
+  isEventPurchase?: boolean;
 }): string {
   const items = payload.items || [];
   const itemsSubtotal = items.reduce(
@@ -1337,9 +1338,15 @@ export function buildStockReceiptCanvasDataUrl(payload: {
   // Header brand kicker + Store Title
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
-  ctx.fillStyle = '#fbbf24';
+  ctx.fillStyle = payload.isEventPurchase ? '#fca5a5' : '#fbbf24';
   ctx.font = `800 17px ${fontSans}`;
-  ctx.fillText('WANGDYNASTY · ใบเบิกซื้อวัตถุดิบ STOCK', innerX + 98, cardY + 56);
+  ctx.fillText(
+    payload.isEventPurchase
+      ? 'WANGDYNASTY · ใบเบิกซื้อวัตถุดิบ STOCK (ซื้อออก EVENT)'
+      : 'WANGDYNASTY · ใบเบิกซื้อวัตถุดิบ STOCK',
+    innerX + 98,
+    cardY + 56
+  );
 
   ctx.fillStyle = '#ffffff';
   ctx.font = `800 34px ${fontSans}`;
@@ -1628,7 +1635,9 @@ export function buildStockReceiptCanvasDataUrl(payload: {
   ctx.fillStyle = '#9a3412';
   ctx.font = `700 15px ${fontSans}`;
   ctx.fillText(
-    'WANGDYNASTY MANAGEMENT SYSTEM · เอกสารสรุปการเบิกซื้อวัตถุดิบ',
+    payload.isEventPurchase
+      ? 'WANGDYNASTY MANAGEMENT SYSTEM · บิลซื้อออก EVENT (ไม่คำนวณเข้าต้นทุนร้าน)'
+      : 'WANGDYNASTY MANAGEMENT SYSTEM · เอกสารสรุปการเบิกซื้อวัตถุดิบ',
     cardX + cardW / 2,
     footerY
   );

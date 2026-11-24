@@ -234,6 +234,7 @@
         "totalPieces": { "type": "number" },
         "grandTotal": { "type": "number" },
         "pendingDelete": { "type": "boolean" },
+        "isEventPurchase": { "type": "boolean", "description": "If true, stock purchase is for an event and excluded from regular store P&L costs" },
         "receiptDataUrl": { "type": "string", "maxLength": 400000 },
         "actorUid": { "type": "string", "maxLength": 128 },
         "serverCreatedAt": { "type": "string", "format": "date-time" },

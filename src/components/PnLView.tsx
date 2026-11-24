@@ -51,7 +51,12 @@ import {
 } from '../utils/payroll';
 import { StoreLogo } from './StoreLogo';
 
-type PnLSidebarTab = 'overview' | 'pos_sale' | 'bill_stock' | 'weekly_share';
+type PnLSidebarTab =
+  | 'overview'
+  | 'pos_sale'
+  | 'bill_stock'
+  | 'event_cost'
+  | 'weekly_share';
 
 interface WeeklyShareDraft {
   startDate: string;
@@ -388,6 +393,8 @@ export const PnLView: React.FC<PnLViewProps> = ({
 
   let totalRev = 0;
   let totalStockCost = 0;
+  let totalEventCost = 0;
+  let totalEventCount = 0;
   let totalBagCost = 0;
   let totalBagCount = 0;
   let totalMemberNewRev = 0;
@@ -404,7 +411,16 @@ export const PnLView: React.FC<PnLViewProps> = ({
         isIsoInDateRange(o.paidAt || o.createdAt, startDate, endDate)
     );
     const stockPurchases = (stockLogs || []).filter(
-      (l) => l.storeId === st.id && isIsoInDateRange(l.createdAt, startDate, endDate)
+      (l) =>
+        l.storeId === st.id &&
+        !l.isEventPurchase &&
+        isIsoInDateRange(l.createdAt, startDate, endDate)
+    );
+    const eventStockPurchases = (stockLogs || []).filter(
+      (l) =>
+        l.storeId === st.id &&
+        Boolean(l.isEventPurchase) &&
+        isIsoInDateRange(l.createdAt, startDate, endDate)
     );
     const storeBagEntries = (bagLogs || []).filter(
       (b) => b.storeId === st.id && isDateKeyInRange(b.dateKey, startDate, endDate)
@@ -470,6 +486,10 @@ export const PnLView: React.FC<PnLViewProps> = ({
       typeFilter === 'revenue'
         ? 0
         : stockPurchases.reduce((s, l) => s + Number(l.grandTotal || 0), 0);
+    const eventCost =
+      typeFilter === 'revenue'
+        ? 0
+        : eventStockPurchases.reduce((s, l) => s + Number(l.grandTotal || 0), 0);
     const bagCount = typeFilter === 'revenue' ? 0 : posBagCount + manualBagCount;
     const bagCost = typeFilter === 'revenue' ? 0 : posBagCost + manualBagCost;
     const combinedCost = stockCost + bagCost;
@@ -477,6 +497,8 @@ export const PnLView: React.FC<PnLViewProps> = ({
 
     totalRev += rev;
     totalStockCost += stockCost;
+    totalEventCost += eventCost;
+    totalEventCount += eventStockPurchases.length;
     totalBagCost += bagCost;
     totalBagCount += bagCount;
     totalMemberNewRev += memberNewRev;
@@ -489,6 +511,8 @@ export const PnLView: React.FC<PnLViewProps> = ({
       store: st,
       paidOrdersCount: paidOrders.length,
       stockPurchasesCount: stockPurchases.length,
+      eventPurchasesCount: eventStockPurchases.length,
+      eventCost,
       bagCount,
       bagCost,
       rev,
@@ -593,10 +617,55 @@ export const PnLView: React.FC<PnLViewProps> = ({
     return true;
   });
 
-  const totalStockSpend = filteredStockLogs.reduce(
+  const totalRegularStockSpend = filteredStockLogs
+    .filter((l) => !l.isEventPurchase)
+    .reduce((s, l) => s + Number(l.grandTotal || 0), 0);
+  const totalEventStockInBillView = filteredStockLogs
+    .filter((l) => Boolean(l.isEventPurchase))
+    .reduce((s, l) => s + Number(l.grandTotal || 0), 0);
+
+  // Scoped & Filtered Event Stock Bills (for ต้นทุน Event tab)
+  const scopedEventStockLogs = (stockLogs || []).filter(
+    (l) =>
+      Boolean(l.isEventPurchase) &&
+      targetStoreIds.has(l.storeId) &&
+      isIsoInDateRange(l.createdAt, startDate, endDate)
+  );
+
+  const filteredEventStockLogs = scopedEventStockLogs.filter((l) => {
+    if (stockSelectedName !== 'all' && l.requester !== stockSelectedName) {
+      return false;
+    }
+    if (stockSearchQuery.trim()) {
+      const q = stockSearchQuery.trim().toLowerCase();
+      const hit =
+        String(l.requester || '').toLowerCase().includes(q) ||
+        String(l.storeName || '').toLowerCase().includes(q) ||
+        String(l.dateTime || '').toLowerCase().includes(q);
+      if (!hit) return false;
+    }
+    return true;
+  });
+
+  const totalEventCostTab = filteredEventStockLogs.reduce(
     (s, l) => s + Number(l.grandTotal || 0),
     0
   );
+  const totalEventPiecesTab = filteredEventStockLogs.reduce(
+    (s, l) => s + Number(l.totalPieces || 0),
+    0
+  );
+  const eventStoreBreakdown = targetStores
+    .map((st) => {
+      const logs = filteredEventStockLogs.filter((l) => l.storeId === st.id);
+      return {
+        store: st,
+        count: logs.length,
+        pieces: logs.reduce((s, l) => s + Number(l.totalPieces || 0), 0),
+        cost: logs.reduce((s, l) => s + Number(l.grandTotal || 0), 0),
+      };
+    })
+    .filter((row) => row.count > 0);
 
   const filteredStockDeleteLogs = (stockDeleteLogs || []).filter((d) => {
     if (!targetStoreIds.has(d.storeId)) return false;
@@ -928,6 +997,7 @@ export const PnLView: React.FC<PnLViewProps> = ({
         const stockPurchases = (stockLogs || []).filter(
           (l) =>
             l.storeId === rule.storeId &&
+            !l.isEventPurchase &&
             isIsoInDateRange(l.createdAt, startDate, endDate)
         );
         const manualBags = (bagLogs || []).filter(
@@ -1351,6 +1421,33 @@ export const PnLView: React.FC<PnLViewProps> = ({
               </div>
             </button>
 
+            <button
+              type="button"
+              onClick={() => setActiveTab('event_cost')}
+              className={`w-full text-left px-3.5 py-3 rounded-2xl border transition-all flex items-center justify-between gap-2 cursor-pointer ${
+                activeTab === 'event_cost'
+                  ? 'bg-red-700 border-amber-400 text-amber-100 shadow-md'
+                  : 'bg-[#380b0b] border-amber-500/25 text-amber-100/80 hover:bg-red-900/70 hover:text-amber-200'
+              }`}
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-black/25 flex items-center justify-center shrink-0">
+                  <CalendarRange className="w-4 h-4 text-amber-300" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-sm font-extrabold leading-tight">
+                    ต้นทุน Event
+                  </p>
+                  <p className="text-[11px] opacity-80 truncate mt-0.5">
+                    ยอดบิล Stock ซื้อออกอีเว้น
+                  </p>
+                </div>
+              </div>
+              <span className="px-2 py-0.5 rounded-full bg-amber-500 text-red-950 text-[11px] font-extrabold shrink-0 tabular-nums">
+                {scopedEventStockLogs.length}
+              </span>
+            </button>
+
             {isFullAdmin && (
               <button
                 type="button"
@@ -1367,10 +1464,10 @@ export const PnLView: React.FC<PnLViewProps> = ({
                   </div>
                   <div className="min-w-0">
                     <p className="text-sm font-extrabold leading-tight">
-                      สรุปงบกำไรขาดทุนรอบรายสัปดาห์ &amp; ส่วนแบ่งรายได้
+                      งบกำไรขาดทุน Week
                     </p>
                     <p className="text-[11px] opacity-80 truncate mt-0.5">
-                      ตั้งค่าอัตราส่วน &amp; รายชื่อ · Admin เท่านั้น
+                      ส่วนแบ่งรายได้ · Admin เท่านั้น
                     </p>
                   </div>
                 </div>
@@ -1424,16 +1521,20 @@ export const PnLView: React.FC<PnLViewProps> = ({
                   'POS Sale — ประวัติบิลที่รับชำระเงินแล้ว (POS)'}
                 {activeTab === 'bill_stock' &&
                   'Bill Stock — ประวัติการซื้อของ Stock & แจ้งเตือนอนุมัติลบบิล'}
+                {activeTab === 'event_cost' &&
+                  'ต้นทุน Event — ยอดรวมและรายการบิล Stock ที่ซื้อออกอีเว้น'}
                 {activeTab === 'weekly_share' &&
-                  'สรุปงบกำไรขาดทุนรอบรายสัปดาห์ & ส่วนแบ่งรายได้'}
+                  'งบกำไรขาดทุน Week'}
               </h1>
               <p className="text-sm text-stone-600 mt-0.5">
                 {activeTab === 'overview' &&
-                  'สรุปยอดขายของ POS หักต้นทุน Stock และต้นทุนถุง (ใบละ 200 ฿) แยกรายร้าน'}
+                  'สรุปยอดขายของ POS หักต้นทุน Stock และต้นทุนถุง (ใบละ 200 ฿) แยกรายร้าน (ไม่รวมบิลซื้อออก Event)'}
                 {activeTab === 'pos_sale' &&
                   'เลือกกรองรายชื่อลูกค้า/พนักงาน เลือกช่วงวันที่ แก้ไขหรือลบบิลได้'}
                 {activeTab === 'bill_stock' &&
                   'ตรวจสอบประวัติซื้อ Stock อนุมัติคำขอลบบิล และดูบันทึกการยกเลิก/ลบ Bill Stock ย้อนหลัง'}
+                {activeTab === 'event_cost' &&
+                  'รวมยอดบิล Stock ที่ติ๊ก "ซื้อออก Event" แยกต่างหากจากต้นทุนร้าน สามารถเลือกดูตามช่วงวันที่ได้'}
                 {activeTab === 'weekly_share' &&
                   'เลือกช่วงวันที่แล้วกด "คำนวณส่วนแบ่ง" เพื่อตรวจสอบยอดแบ่งตามสัดส่วนแต่ละร้าน ก่อนกดยืนยันยอดบันทึกจริง'}
               </p>
@@ -1623,8 +1724,8 @@ export const PnLView: React.FC<PnLViewProps> = ({
               </div>
             )}
 
-            {/* Name Filter Row for Bill Stock */}
-            {activeTab === 'bill_stock' && (
+            {/* Name Filter Row for Bill Stock & Event Cost */}
+            {(activeTab === 'bill_stock' || activeTab === 'event_cost') && (
               <div className="pt-3 border-t border-amber-500/30 flex flex-wrap items-end gap-3">
                 <div className="min-w-[210px]">
                   <label className="block text-[11px] font-bold text-amber-300 mb-1">
@@ -1658,41 +1759,43 @@ export const PnLView: React.FC<PnLViewProps> = ({
                     />
                   </div>
                 </div>
-                <div className="flex items-center bg-[#380b0b] p-1 rounded-xl border border-amber-500/30 text-xs font-bold">
-                  <button
-                    type="button"
-                    onClick={() => setBillStockSubView('all')}
-                    className={`px-3 py-1.5 rounded-lg cursor-pointer ${
-                      billStockSubView === 'all'
-                        ? 'bg-amber-500 text-red-950'
-                        : 'text-amber-100/80 hover:text-amber-200'
-                    }`}
-                  >
-                    ทั้งหมด
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setBillStockSubView('pending')}
-                    className={`px-3 py-1.5 rounded-lg cursor-pointer ${
-                      billStockSubView === 'pending'
-                        ? 'bg-red-700 text-amber-100'
-                        : 'text-amber-100/80 hover:text-amber-200'
-                    }`}
-                  >
-                    รออนุมัติลบ ({pendingDeleteStockLogs.length})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setBillStockSubView('deleted')}
-                    className={`px-3 py-1.5 rounded-lg cursor-pointer ${
-                      billStockSubView === 'deleted'
-                        ? 'bg-red-950 text-amber-200 border border-amber-500/40'
-                        : 'text-amber-100/80 hover:text-amber-200'
-                    }`}
-                  >
-                    ประวัติการลบ ({filteredStockDeleteLogs.length})
-                  </button>
-                </div>
+                {activeTab === 'bill_stock' && (
+                  <div className="flex items-center bg-[#380b0b] p-1 rounded-xl border border-amber-500/30 text-xs font-bold">
+                    <button
+                      type="button"
+                      onClick={() => setBillStockSubView('all')}
+                      className={`px-3 py-1.5 rounded-lg cursor-pointer ${
+                        billStockSubView === 'all'
+                          ? 'bg-amber-500 text-red-950'
+                          : 'text-amber-100/80 hover:text-amber-200'
+                      }`}
+                    >
+                      ทั้งหมด
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBillStockSubView('pending')}
+                      className={`px-3 py-1.5 rounded-lg cursor-pointer ${
+                        billStockSubView === 'pending'
+                          ? 'bg-red-700 text-amber-100'
+                          : 'text-amber-100/80 hover:text-amber-200'
+                      }`}
+                    >
+                      รออนุมัติลบ ({pendingDeleteStockLogs.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBillStockSubView('deleted')}
+                      className={`px-3 py-1.5 rounded-lg cursor-pointer ${
+                        billStockSubView === 'deleted'
+                          ? 'bg-red-950 text-amber-200 border border-amber-500/40'
+                          : 'text-amber-100/80 hover:text-amber-200'
+                      }`}
+                    >
+                      ประวัติการลบ ({filteredStockDeleteLogs.length})
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -1700,7 +1803,7 @@ export const PnLView: React.FC<PnLViewProps> = ({
           {/* ==================== TAB 1: OVERVIEW ==================== */}
           {activeTab === 'overview' && (
             <>
-              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
                 <div className="bg-[#fffdf8] rounded-3xl border border-amber-300/70 p-5 shadow-xs">
                   <p className="text-xs font-bold uppercase tracking-wider text-stone-500">
                     รายได้รวมจากระบบ POS
@@ -1737,6 +1840,21 @@ export const PnLView: React.FC<PnLViewProps> = ({
                     {formatMoney(netProfit)} ฿
                   </p>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('event_cost')}
+                  className="text-left bg-[#fffdf8] hover:bg-rose-50/40 rounded-3xl border border-rose-300/80 p-5 shadow-xs transition-colors cursor-pointer"
+                >
+                  <p className="text-xs font-bold uppercase tracking-wider text-rose-800">
+                    ต้นทุน Event ({totalEventCount} บิล)
+                  </p>
+                  <p className="text-2xl sm:text-3xl font-extrabold text-rose-700 mt-2 tabular-nums">
+                    {formatMoney(totalEventCost)} ฿
+                  </p>
+                  <p className="text-[11px] font-semibold text-stone-500 mt-1">
+                    แยกจากต้นทุนร้าน · กดดูรายละเอียด
+                  </p>
+                </button>
               </div>
 
               {/* Dedicated Member Revenue Section (Excluded from Store POS & Quest) */}
@@ -2344,9 +2462,20 @@ export const PnLView: React.FC<PnLViewProps> = ({
                         พบ {filteredStockLogs.length} รายการ ตามช่วงวันที่ ร้านค้า และรายชื่อที่เลือก
                       </p>
                     </div>
-                    <span className="px-3.5 py-1.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-xs font-extrabold">
-                      ยอดซื้อ Stock รวม: {formatMoney(totalStockSpend)} ฿
-                    </span>
+                    <div className="flex flex-wrap items-center gap-2 text-xs font-extrabold tabular-nums">
+                      <span className="text-amber-800">
+                        ต้นทุน Stock ร้าน: {formatMoney(totalRegularStockSpend)} ฿
+                      </span>
+                      {totalEventStockInBillView > 0 && (
+                        <>
+                          <span className="text-stone-300">·</span>
+                          <span className="text-rose-700">
+                            ซื้อออก Event (ไม่รวมต้นทุนร้าน):{' '}
+                            {formatMoney(totalEventStockInBillView)} ฿
+                          </span>
+                        </>
+                      )}
+                    </div>
                   </div>
 
                   <div className="overflow-x-auto">
@@ -2377,7 +2506,12 @@ export const PnLView: React.FC<PnLViewProps> = ({
                                 {log.dateTime}
                               </td>
                               <td className="py-2.5 px-2 font-bold text-slate-900">
-                                {log.storeName}
+                                <span>{log.storeName}</span>
+                                {log.isEventPurchase && (
+                                  <span className="block text-[10px] font-bold text-rose-700 mt-0.5">
+                                    ซื้อออก Event (ไม่หักต้นทุนร้าน)
+                                  </span>
+                                )}
                               </td>
                               <td className="py-2.5 px-2 font-bold text-slate-800">
                                 {log.requester}
@@ -2538,7 +2672,197 @@ export const PnLView: React.FC<PnLViewProps> = ({
             </div>
           )}
 
-          {/* ==================== TAB 4: WEEKLY PROFIT SHARE (ADMIN ONLY) ==================== */}
+          {/* ==================== TAB 4: EVENT COST ==================== */}
+          {activeTab === 'event_cost' && (
+            <div className="space-y-6">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="bg-[#fffdf8] rounded-3xl border border-rose-300/80 p-5 shadow-xs">
+                  <p className="text-xs font-bold uppercase tracking-wider text-rose-800">
+                    ยอดรวมต้นทุน Event (ช่วงวันที่ที่เลือก)
+                  </p>
+                  <p className="text-2xl sm:text-3xl font-extrabold text-rose-700 mt-2 tabular-nums">
+                    {formatMoney(totalEventCostTab)} ฿
+                  </p>
+                  <p className="text-[11px] font-semibold text-stone-500 mt-1">
+                    จาก {filteredEventStockLogs.length} บิล · ไม่ถูกหักเป็นต้นทุนร้านในงบกำไรขาดทุน
+                  </p>
+                </div>
+
+                <div className="bg-[#fffdf8] rounded-3xl border border-amber-300/70 p-5 shadow-xs">
+                  <p className="text-xs font-bold uppercase tracking-wider text-stone-500">
+                    จำนวนวัตถุดิบรวมเพื่อออก Event
+                  </p>
+                  <p className="text-2xl sm:text-3xl font-extrabold text-red-950 mt-2 tabular-nums">
+                    {totalEventPiecesTab.toLocaleString('th-TH')} ชิ้น
+                  </p>
+                  <p className="text-[11px] font-semibold text-stone-500 mt-1">
+                    รวมทุกบิลที่ติ๊ก &quot;ซื้อออก Event&quot;
+                  </p>
+                </div>
+
+                <div className="bg-[#fffdf8] rounded-3xl border border-amber-300/70 p-5 shadow-xs">
+                  <p className="text-xs font-bold uppercase tracking-wider text-stone-500">
+                    ร้านค้าที่มีการเบิกออก Event
+                  </p>
+                  <p className="text-2xl sm:text-3xl font-extrabold text-amber-700 mt-2 tabular-nums">
+                    {eventStoreBreakdown.length} ร้าน
+                  </p>
+                  <p className="text-[11px] font-semibold text-stone-500 mt-1">
+                    จากสิทธิ์การดูทั้งหมด {permittedStores.length} ร้าน
+                  </p>
+                </div>
+              </div>
+
+              {eventStoreBreakdown.length > 0 && (
+                <div className="bg-[#fffdf8] rounded-3xl border border-amber-300/70 p-5 shadow-xs space-y-3">
+                  <h3 className="font-extrabold text-base text-red-950">
+                    ยอดรวมต้นทุน Event แยกตามร้านค้า
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                    {eventStoreBreakdown.map((row) => (
+                      <div
+                        key={`event-store-${row.store.id}`}
+                        className="rounded-2xl border border-rose-200 bg-rose-50/40 p-3.5 space-y-1.5"
+                      >
+                        <div className="flex items-center gap-2">
+                          <StoreLogo store={row.store} sizeClass="w-8 h-8" />
+                          <div className="min-w-0">
+                            <p className="text-xs font-extrabold text-red-950 truncate">
+                              {row.store.name}
+                            </p>
+                            <p className="text-[11px] text-stone-500 tabular-nums">
+                              {row.count} บิล · {row.pieces} ชิ้น
+                            </p>
+                          </div>
+                        </div>
+                        <p className="text-base font-extrabold text-rose-700 tabular-nums pt-1 border-t border-rose-200/70">
+                          {formatMoney(row.cost)} ฿
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="bg-[#fffdf8] rounded-3xl border border-amber-300/70 p-6 shadow-xs space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-extrabold text-lg text-red-950">
+                      รายการบิล Stock ที่ซื้อออก Event
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      พบ {filteredEventStockLogs.length} รายการ ตามช่วงวันที่ ร้านค้า และรายชื่อที่เลือก
+                    </p>
+                  </div>
+                  <span className="text-xs font-extrabold text-rose-700 tabular-nums">
+                    รวมยอด Event: {formatMoney(totalEventCostTab)} ฿
+                  </span>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-xs font-bold uppercase text-slate-400">
+                        <th className="py-2.5 px-2">วันเวลา</th>
+                        <th className="py-2.5 px-2">ร้านค้า</th>
+                        <th className="py-2.5 px-2">ผู้เบิกซื้อ</th>
+                        <th className="py-2.5 px-2">รายการวัตถุดิบ</th>
+                        <th className="py-2.5 px-2 text-right">จำนวน</th>
+                        <th className="py-2.5 px-2 text-right">ยอดสุทธิ</th>
+                        <th className="py-2.5 px-2 text-center">สถานะ</th>
+                        <th className="py-2.5 px-2 text-right">จัดการ</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 text-xs">
+                      {filteredEventStockLogs.length === 0 ? (
+                        <tr>
+                          <td colSpan={8} className="py-10 text-center text-slate-400">
+                            ไม่พบบิล Stock ที่ติ๊ก &quot;ซื้อออก Event&quot; ในช่วงวันที่ที่เลือก
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredEventStockLogs.map((log) => (
+                          <tr key={log.id} className="hover:bg-slate-50">
+                            <td className="py-2.5 px-2 text-slate-500 whitespace-nowrap">
+                              {log.dateTime}
+                            </td>
+                            <td className="py-2.5 px-2 font-bold text-slate-900">
+                              {log.storeName}
+                            </td>
+                            <td className="py-2.5 px-2 font-bold text-slate-800">
+                              {log.requester}
+                            </td>
+                            <td className="py-2.5 px-2 text-slate-600 max-w-xs">
+                              {(log.items || [])
+                                .map((it) => `${it.name} ×${it.qty}`)
+                                .join(', ')}
+                            </td>
+                            <td className="py-2.5 px-2 text-right font-bold whitespace-nowrap tabular-nums">
+                              {log.totalPieces} ชิ้น
+                            </td>
+                            <td className="py-2.5 px-2 text-right font-extrabold text-rose-700 whitespace-nowrap tabular-nums">
+                              <div>
+                                {formatMoney(Number(log.grandTotal || 0))} ฿
+                              </div>
+                              {log.vatExempt ? (
+                                <span className="block text-[10px] font-bold text-emerald-600">
+                                  ยกเว้นภาษี 5%
+                                </span>
+                              ) : null}
+                            </td>
+                            <td className="py-2.5 px-2 text-center whitespace-nowrap">
+                              {log.pendingDelete ? (
+                                <span className="text-rose-700 font-bold text-[11px]">
+                                  รออนุมัติลบ
+                                </span>
+                              ) : (
+                                <span className="text-rose-700 font-bold text-[11px]">
+                                  ซื้อออก Event
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-2 text-right">
+                              <div className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() => onViewStockReceipt(log.id)}
+                                  className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-bold text-slate-700 inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                  <span>ใบเสร็จ</span>
+                                </button>
+                                {log.pendingDelete ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteStockLog(log)}
+                                    className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 font-extrabold text-white inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <span>อนุมัติลบ</span>
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => onRequestDeleteStockLog(log.id)}
+                                    className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 font-bold text-rose-600 inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <AlertTriangle className="w-3.5 h-3.5" />
+                                    <span>แจ้งขอลบบิล</span>
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* ==================== TAB 5: WEEKLY PROFIT SHARE (ADMIN ONLY) ==================== */}
           {activeTab === 'weekly_share' && isFullAdmin && (
             <div className="space-y-6">
               {/* Control Card: Configure Rules, Quick Add POS Store & Calculate Button */}
@@ -2548,7 +2872,7 @@ export const PnLView: React.FC<PnLViewProps> = ({
                     <div className="flex flex-wrap items-center gap-2">
                       <CalendarRange className="w-5 h-5 text-red-800" />
                       <h2 className="text-lg font-extrabold text-red-950">
-                        สรุปงบกำไรขาดทุนรอบรายสัปดาห์ &amp; ส่วนแบ่งรายได้ ({effectiveShareRules.length} ร้าน)
+                        งบกำไรขาดทุน Week ({effectiveShareRules.length} ร้าน)
                       </h2>
                     </div>
                     <p className="text-xs text-stone-600">
@@ -3160,7 +3484,7 @@ export const PnLView: React.FC<PnLViewProps> = ({
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
                           <h3 className="font-extrabold text-lg text-red-950">
-                            ประวัติสรุปงบกำไรขาดทุนรอบรายสัปดาห์ (บันทึกยืนยันแล้ว)
+                            ประวัติงบกำไรขาดทุน Week (บันทึกยืนยันแล้ว)
                           </h3>
                           <p className="text-xs text-stone-500">
                             รายการทั้งหมด {activeWeeklyShares.length} รอบที่ Admin กดยืนยันยอดแล้ว
@@ -3170,7 +3494,7 @@ export const PnLView: React.FC<PnLViewProps> = ({
 
                       {activeWeeklyShares.length === 0 ? (
                         <div className="rounded-2xl border border-dashed border-amber-300 py-12 text-center text-sm text-stone-400 font-semibold">
-                          ยังไม่มีงบกำไรขาดทุนรอบรายสัปดาห์ที่ยืนยันยอดแล้ว — กด &quot;คำนวณส่วนแบ่ง&quot; ด้านบนแล้วกด &quot;ยืนยันยอด&quot;
+                          ยังไม่มีงบกำไรขาดทุน Week ที่ยืนยันยอดแล้ว — กด &quot;คำนวณส่วนแบ่ง&quot; ด้านบนแล้วกด &quot;ยืนยันยอด&quot;
                         </div>
                       ) : (
                         <div className="space-y-5">
@@ -3257,7 +3581,7 @@ export const PnLView: React.FC<PnLViewProps> = ({
                           </div>
                           <div>
                             <h3 className="font-extrabold text-base text-red-950">
-                              ประวัติการลบสรุปงบกำไรขาดทุนรอบรายสัปดาห์ ({deletedWeeklyShares.length} รายการ)
+                              ประวัติการลบงบกำไรขาดทุน Week ({deletedWeeklyShares.length} รายการ)
                             </h3>
                             <p className="text-xs text-stone-500">
                               แสดงรายการที่ถูกลบออก พร้อมชื่อผู้ดำเนินการลบและวันเวลาที่ลบ
@@ -3268,7 +3592,7 @@ export const PnLView: React.FC<PnLViewProps> = ({
 
                       {deletedWeeklyShares.length === 0 ? (
                         <div className="rounded-2xl border border-dashed border-rose-200 py-8 text-center text-xs text-stone-400 font-semibold">
-                          ยังไม่มีประวัติการลบสรุปงบกำไรขาดทุนรอบรายสัปดาห์
+                          ยังไม่มีประวัติการลบงบกำไรขาดทุน Week
                         </div>
                       ) : (
                         <div className="space-y-3">

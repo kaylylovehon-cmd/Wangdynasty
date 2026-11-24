@@ -308,6 +308,7 @@ export interface StockLog {
   totalPieces: number;
   grandTotal: number;
   pendingDelete: boolean;
+  isEventPurchase?: boolean;
   receiptDataUrl?: string;
 }
 

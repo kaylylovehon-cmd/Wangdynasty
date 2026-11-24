@@ -39,6 +39,8 @@ interface StockViewProps {
   customStockItems: StockItem[];
   menuPriceOverrides: Record<string, number>;
   currentUserName: string;
+  isEventPurchase: boolean;
+  onToggleEventPurchase: () => void;
   onOpenStoreLanding: () => void;
   onToggleSidebar: () => void;
   onSelectStore: (storeId: string) => void;
@@ -70,6 +72,8 @@ export const StockView: React.FC<StockViewProps> = ({
   customStockItems,
   menuPriceOverrides,
   currentUserName,
+  isEventPurchase,
+  onToggleEventPurchase,
   onOpenStoreLanding,
   onToggleSidebar,
   onSelectStore,
@@ -552,7 +556,12 @@ export const StockView: React.FC<StockViewProps> = ({
                               {log.dateTime}
                             </td>
                             <td className="py-2.5 px-2 font-bold text-red-950">
-                              {log.storeName}
+                              <span>{log.storeName}</span>
+                              {log.isEventPurchase && (
+                                <span className="block text-[10px] font-bold text-rose-700 mt-0.5">
+                                  ซื้อออก Event · ไม่คำนวณเข้าต้นทุนร้าน
+                                </span>
+                              )}
                             </td>
                             <td className="py-2.5 px-2 text-stone-700">
                               {log.requester}
@@ -720,6 +729,14 @@ export const StockView: React.FC<StockViewProps> = ({
                     </span>
                   )}
                 </div>
+                {isEventPurchase && (
+                  <div className="flex justify-between items-center text-rose-300 pt-1">
+                    <span>ประเภทบิล</span>
+                    <span className="font-extrabold">
+                      ซื้อออก Event (ไม่หักต้นทุนร้าน)
+                    </span>
+                  </div>
+                )}
                 <div className="flex justify-between items-center pt-2 border-t border-amber-500/30">
                   <div>
                     <span className="font-extrabold text-sm text-amber-200 block">
@@ -736,6 +753,29 @@ export const StockView: React.FC<StockViewProps> = ({
                   </span>
                 </div>
               </div>
+
+              <label
+                className={`flex items-start gap-3 p-3.5 rounded-2xl border cursor-pointer transition-colors select-none ${
+                  isEventPurchase
+                    ? 'bg-rose-50 border-rose-500 text-rose-950'
+                    : 'bg-amber-50/50 border-amber-200 text-stone-800 hover:bg-amber-50'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={isEventPurchase}
+                  onChange={onToggleEventPurchase}
+                  className="mt-0.5 w-4 h-4 accent-red-800 rounded cursor-pointer shrink-0"
+                />
+                <div className="min-w-0">
+                  <span className="block text-xs font-extrabold text-red-950">
+                    ซื้อออก Event
+                  </span>
+                  <span className="block text-[11px] text-stone-600 leading-snug mt-0.5">
+                    ติ๊กเมื่อซื้อของออกอีเว้น — ไม่นำไปคำนวณเป็นต้นทุนในงบกำไรขาดทุนร้าน (แยกไปแสดงในเมนู &quot;ต้นทุน Event&quot;)
+                  </span>
+                </div>
+              </label>
 
               <button
                 type="button"
