@@ -26,7 +26,7 @@ service cloud.firestore {
     // ==================== ENTITY VALIDATORS ====================
     function isValidWorkspaceConfig(data) {
       return data.keys().hasAll(['workspaceId', 'roles', 'lsInventoryBalances', 'updatedAt'])
-        && data.keys().hasOnly(['workspaceId', 'roles', 'lsInventoryBalances', 'menuPriceOverrides', 'weeklyShareRules', 'rolePaymentRules', 'questConfigs', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'roles', 'lsInventoryBalances', 'menuPriceOverrides', 'weeklyShareRules', 'rolePaymentRules', 'questConfigs', 'goldTaelConfig', 'updatedAt'])
         && isValidWorkspaceId(data)
         && data.roles is list && data.roles.size() >= 1 && data.roles.size() <= 30
         && data.roles[0] is string && data.roles[0].size() >= 1 && data.roles[0].size() <= 80
@@ -35,6 +35,25 @@ service cloud.firestore {
         && (!data.keys().hasAny(['weeklyShareRules']) || (data.weeklyShareRules is list && data.weeklyShareRules.size() <= 20))
         && (!data.keys().hasAny(['rolePaymentRules']) || (data.rolePaymentRules is list && data.rolePaymentRules.size() >= 1 && data.rolePaymentRules.size() <= 50 && data.rolePaymentRules[0] is map))
         && (!data.keys().hasAny(['questConfigs']) || (data.questConfigs is list && data.questConfigs.size() <= 30 && (data.questConfigs.size() == 0 || data.questConfigs[0] is map)))
+        && (!data.keys().hasAny(['goldTaelConfig']) || (
+          data.goldTaelConfig is map
+          && data.goldTaelConfig.keys().hasAll(['bahtPerTael', 'rewards'])
+          && data.goldTaelConfig.bahtPerTael is number
+          && data.goldTaelConfig.bahtPerTael >= 1
+          && data.goldTaelConfig.bahtPerTael <= 100000000
+          && data.goldTaelConfig.rewards is list
+          && data.goldTaelConfig.rewards.size() <= 50
+          && (data.goldTaelConfig.rewards.size() == 0 || data.goldTaelConfig.rewards[0] is map)
+          && (!data.goldTaelConfig.keys().hasAny(['posterUrls']) || (
+            data.goldTaelConfig.posterUrls is list
+            && data.goldTaelConfig.posterUrls.size() <= 10
+            && (data.goldTaelConfig.posterUrls.size() == 0 || (data.goldTaelConfig.posterUrls[0] is string && data.goldTaelConfig.posterUrls[0].size() <= 500))
+          ))
+          && (!data.goldTaelConfig.keys().hasAny(['activeCycleStartIso']) || (data.goldTaelConfig.activeCycleStartIso is string && data.goldTaelConfig.activeCycleStartIso.size() <= 64))
+          && (!data.goldTaelConfig.keys().hasAny(['lastResetMonthKey']) || (data.goldTaelConfig.lastResetMonthKey is string && data.goldTaelConfig.lastResetMonthKey.size() <= 20))
+          && (!data.goldTaelConfig.keys().hasAny(['lastResetBy']) || (data.goldTaelConfig.lastResetBy is string && data.goldTaelConfig.lastResetBy.size() <= 120))
+          && (!data.goldTaelConfig.keys().hasAny(['lastResetAtIso']) || (data.goldTaelConfig.lastResetAtIso is string && data.goldTaelConfig.lastResetAtIso.size() <= 64))
+        ))
         && data.updatedAt is timestamp;
     }
 
@@ -173,7 +192,9 @@ service cloud.firestore {
           'workspaceId', 'id', 'billNo', 'storeId', 'storeName', 'customerName',
           'memberId', 'items', 'checklist', 'discountPercent', 'discountLabel',
           'subtotal', 'discountAmount', 'grandTotal', 'bagCount', 'bagCost', 'status', 'createdAt',
-          'createdTime', 'paidAt', 'staffName', 'actorUid', 'serverCreatedAt', 'updatedAt'
+          'createdTime', 'paidAt', 'staffName', 'pendingDelete', 'deleteRequestedBy', 'deleteRequestedAt',
+          'accumulationDeleted', 'accumulationDeletedBy', 'accumulationDeletedAt',
+          'actorUid', 'serverCreatedAt', 'updatedAt'
         ])
         && isValidWorkspaceId(data)
         && data.id is number
@@ -198,6 +219,12 @@ service cloud.firestore {
         && data.createdTime is string && data.createdTime.size() <= 40
         && (!data.keys().hasAny(['paidAt']) || (data.paidAt is string && data.paidAt.size() <= 64))
         && data.staffName is string && data.staffName.size() <= 120
+        && (!data.keys().hasAny(['pendingDelete']) || data.pendingDelete is bool)
+        && (!data.keys().hasAny(['deleteRequestedBy']) || (data.deleteRequestedBy is string && data.deleteRequestedBy.size() <= 120))
+        && (!data.keys().hasAny(['deleteRequestedAt']) || (data.deleteRequestedAt is string && data.deleteRequestedAt.size() <= 64))
+        && (!data.keys().hasAny(['accumulationDeleted']) || data.accumulationDeleted is bool)
+        && (!data.keys().hasAny(['accumulationDeletedBy']) || (data.accumulationDeletedBy is string && data.accumulationDeletedBy.size() <= 120))
+        && (!data.keys().hasAny(['accumulationDeletedAt']) || (data.accumulationDeletedAt is string && data.accumulationDeletedAt.size() <= 64))
         && data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128
         && data.serverCreatedAt is timestamp
         && data.updatedAt is timestamp;
@@ -263,7 +290,7 @@ service cloud.firestore {
 
     function isValidMember(data) {
       return data.keys().hasAll(['workspaceId', 'id', 'code', 'name', 'phone', 'tier', 'expiresAt', 'actorUid', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['workspaceId', 'id', 'code', 'name', 'phone', 'tier', 'expiresAt', 'actorUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'id', 'code', 'name', 'phone', 'tier', 'expiresAt', 'pin', 'actorUid', 'createdAt', 'updatedAt'])
         && isValidWorkspaceId(data)
         && data.id is number
         && data.code is string && data.code.size() >= 1 && data.code.size() <= 40
@@ -271,6 +298,7 @@ service cloud.firestore {
         && data.phone is string && data.phone.size() <= 60
         && data.tier in ['VVIP', 'SILVER', 'GOLD', 'RED', 'BLACK']
         && data.expiresAt is string && data.expiresAt.size() <= 64
+        && (!data.keys().hasAny(['pin']) || (data.pin is string && data.pin.size() <= 20))
         && data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -334,6 +362,97 @@ service cloud.firestore {
         && (!data.keys().hasAny(['updatedAt']) || data.updatedAt is timestamp);
     }
 
+    function isValidGoldTaelRedemption(data) {
+      return data.keys().hasAll([
+          'workspaceId', 'id', 'memberId', 'memberName', 'memberCode',
+          'rewardId', 'rewardName', 'taelsSpent', 'redeemedBy', 'redeemedAt',
+          'actorUid', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'workspaceId', 'id', 'memberId', 'memberName', 'memberCode',
+          'rewardId', 'rewardName', 'taelsSpent', 'redeemedBy', 'redeemedAt',
+          'redeemedAtIso', 'note', 'isFulfilled', 'fulfilledBy', 'fulfilledAt',
+          'fulfilledAtIso', 'actorUid', 'createdAt'
+        ])
+        && isValidWorkspaceId(data)
+        && data.id is number
+        && data.memberId is number
+        && data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 120
+        && data.memberCode is string && data.memberCode.size() <= 40
+        && data.rewardId is string && data.rewardId.size() >= 1 && data.rewardId.size() <= 64
+        && data.rewardName is string && data.rewardName.size() >= 1 && data.rewardName.size() <= 120
+        && data.taelsSpent is number && data.taelsSpent >= 1 && data.taelsSpent <= 1000000
+        && data.redeemedBy is string && data.redeemedBy.size() >= 1 && data.redeemedBy.size() <= 120
+        && data.redeemedAt is string && data.redeemedAt.size() <= 80
+        && (!data.keys().hasAny(['redeemedAtIso']) || (data.redeemedAtIso is string && data.redeemedAtIso.size() <= 64))
+        && (!data.keys().hasAny(['note']) || (data.note is string && data.note.size() <= 200))
+        && (!data.keys().hasAny(['isFulfilled']) || data.isFulfilled is bool)
+        && (!data.keys().hasAny(['fulfilledBy']) || (data.fulfilledBy is string && data.fulfilledBy.size() <= 120))
+        && (!data.keys().hasAny(['fulfilledAt']) || (data.fulfilledAt is string && data.fulfilledAt.size() <= 80))
+        && (!data.keys().hasAny(['fulfilledAtIso']) || (data.fulfilledAtIso is string && data.fulfilledAtIso.size() <= 64))
+        && data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
+    function isValidGoldTaelResetLog(data) {
+      return data.keys().hasAll([
+          'workspaceId', 'id', 'cycleMonthKey', 'cycleMonthLabel',
+          'resetAtIso', 'resetAtDisplay', 'confirmedBy', 'affectedMembers',
+          'clearedTaels', 'actorUid', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'workspaceId', 'id', 'cycleMonthKey', 'cycleMonthLabel',
+          'resetAtIso', 'resetAtDisplay', 'confirmedBy', 'affectedMembers',
+          'clearedTaels', 'note', 'actorUid', 'createdAt'
+        ])
+        && isValidWorkspaceId(data)
+        && data.id is number
+        && data.cycleMonthKey is string && data.cycleMonthKey.size() >= 1 && data.cycleMonthKey.size() <= 20
+        && data.cycleMonthLabel is string && data.cycleMonthLabel.size() >= 1 && data.cycleMonthLabel.size() <= 120
+        && data.resetAtIso is string && data.resetAtIso.size() >= 1 && data.resetAtIso.size() <= 64
+        && data.resetAtDisplay is string && data.resetAtDisplay.size() >= 1 && data.resetAtDisplay.size() <= 80
+        && data.confirmedBy is string && data.confirmedBy.size() >= 1 && data.confirmedBy.size() <= 120
+        && data.affectedMembers is number && data.affectedMembers >= 0 && data.affectedMembers <= 100000
+        && data.clearedTaels is number && data.clearedTaels >= 0 && data.clearedTaels <= 100000000
+        && (!data.keys().hasAny(['note']) || (data.note is string && data.note.size() <= 200))
+        && data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAdminNotification(data) {
+      return data.keys().hasAll([
+          'workspaceId', 'id', 'type', 'title', 'message',
+          'requestedBy', 'requestedAt', 'isResolved', 'actorUid', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'workspaceId', 'id', 'type', 'title', 'message',
+          'memberId', 'memberName', 'memberCode', 'targetId',
+          'storeId', 'storeName', 'billNo',
+          'requestedBy', 'requestedAt', 'isResolved',
+          'resolvedBy', 'resolvedAt', 'actorUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidWorkspaceId(data)
+        && data.id is number
+        && data.type in ['member_pin_reset', 'stock_delete_request', 'pos_delete_request']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 400
+        && (!data.keys().hasAny(['memberId']) || data.memberId is number)
+        && (!data.keys().hasAny(['memberName']) || (data.memberName is string && data.memberName.size() <= 120))
+        && (!data.keys().hasAny(['memberCode']) || (data.memberCode is string && data.memberCode.size() <= 40))
+        && (!data.keys().hasAny(['targetId']) || data.targetId is number)
+        && (!data.keys().hasAny(['storeId']) || (data.storeId is string && data.storeId.size() <= 64))
+        && (!data.keys().hasAny(['storeName']) || (data.storeName is string && data.storeName.size() <= 120))
+        && (!data.keys().hasAny(['billNo']) || (data.billNo is string && data.billNo.size() <= 40))
+        && data.requestedBy is string && data.requestedBy.size() >= 1 && data.requestedBy.size() <= 120
+        && data.requestedAt is string && data.requestedAt.size() <= 80
+        && data.isResolved is bool
+        && (!data.keys().hasAny(['resolvedBy']) || (data.resolvedBy is string && data.resolvedBy.size() <= 120))
+        && (!data.keys().hasAny(['resolvedAt']) || (data.resolvedAt is string && data.resolvedAt.size() <= 80))
+        && data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128
+        && data.createdAt is timestamp
+        && (!data.keys().hasAny(['updatedAt']) || data.updatedAt is timestamp);
+    }
+
     // ==================== COLLECTION RULES ====================
     match /test/connection {
       allow get: if database == '(default)' || database != '';
@@ -359,7 +478,8 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly(['menuPriceOverrides', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['weeklyShareRules', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['rolePaymentRules', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['questConfigs', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['questConfigs', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['goldTaelConfig', 'updatedAt'])
         );
     }
 
@@ -526,6 +646,15 @@ service cloud.firestore {
             'customerName', 'memberId', 'items', 'checklist',
             'discountPercent', 'discountLabel', 'subtotal',
             'discountAmount', 'grandTotal', 'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'pendingDelete', 'deleteRequestedBy', 'deleteRequestedAt', 'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'pendingDelete', 'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'accumulationDeleted', 'accumulationDeletedBy', 'accumulationDeletedAt', 'updatedAt'
           ])
         );
       allow delete: if isValidId(orderId) && existing().workspaceId == 'wangdynasty';
@@ -571,7 +700,10 @@ service cloud.firestore {
         && incoming().code == existing().code
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['tier', 'expiresAt', 'updatedAt']);
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['tier', 'expiresAt', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['pin', 'updatedAt'])
+        );
       allow delete: if isValidId(memberId) && existing().workspaceId == 'wangdynasty';
     }
 
@@ -598,6 +730,52 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['isDeleted', 'deletedBy', 'deletedAt', 'updatedAt']);
       allow delete: if isValidId(shareId) && existing().workspaceId == 'wangdynasty';
+    }
+
+    match /gold_tael_redemptions/{redemptionId} {
+      allow get: if isValidId(redemptionId) && existing().workspaceId == 'wangdynasty';
+      allow list: if existing().workspaceId == 'wangdynasty';
+      allow create: if isValidId(redemptionId)
+        && isValidGoldTaelRedemption(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(redemptionId)
+        && isValidGoldTaelRedemption(incoming())
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().id == existing().id
+        && incoming().memberId == existing().memberId
+        && incoming().rewardId == existing().rewardId
+        && incoming().taelsSpent == existing().taelsSpent
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'isFulfilled', 'fulfilledBy', 'fulfilledAt', 'fulfilledAtIso'
+        ]);
+      allow delete: if isValidId(redemptionId) && existing().workspaceId == 'wangdynasty';
+    }
+
+    match /gold_tael_reset_logs/{logId} {
+      allow get: if isValidId(logId) && existing().workspaceId == 'wangdynasty';
+      allow list: if existing().workspaceId == 'wangdynasty';
+      allow create: if isValidId(logId)
+        && isValidGoldTaelResetLog(incoming())
+        && incoming().createdAt == request.time;
+    }
+
+    match /admin_notifications/{notifId} {
+      allow get: if isValidId(notifId) && existing().workspaceId == 'wangdynasty';
+      allow list: if existing().workspaceId == 'wangdynasty';
+      allow create: if isValidId(notifId)
+        && isValidAdminNotification(incoming())
+        && incoming().isResolved == false
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(notifId)
+        && isValidAdminNotification(incoming())
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().id == existing().id
+        && incoming().type == existing().type
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['isResolved', 'resolvedBy', 'resolvedAt', 'updatedAt']);
+      allow delete: if isValidId(notifId) && existing().workspaceId == 'wangdynasty';
     }
   }
 }

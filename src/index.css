@@ -106,3 +106,37 @@ button:active {
   animation: ai-scan-shimmer 1.6s ease-in-out infinite;
   pointer-events: none;
 }
+
+@keyframes gold-tael-fall {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -48px, 0) rotate(0deg) scale(var(--tael-scale, 1));
+  }
+  12% {
+    opacity: var(--tael-opacity, 0.85);
+  }
+  85% {
+    opacity: var(--tael-opacity, 0.85);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--tael-drift, 16px), 420px, 0) rotate(var(--tael-rot, 160deg)) scale(var(--tael-scale, 1));
+  }
+}
+
+.gold-tael-drop {
+  position: absolute;
+  top: 0;
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation-name: gold-tael-fall;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gold-tael-drop {
+    animation: none;
+    opacity: 0.25;
+  }
+}

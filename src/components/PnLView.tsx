@@ -2338,6 +2338,11 @@ export const PnLView: React.FC<PnLViewProps> = ({
                             </td>
                             <td className="py-2.5 px-2 text-right">
                               <div className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">
+                                {b.pendingDelete && (
+                                  <span className="px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 border border-rose-200 text-[10px] font-extrabold">
+                                    รออนุมัติลบ
+                                  </span>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => onEditShopOrder(b.id)}
@@ -2352,7 +2357,7 @@ export const PnLView: React.FC<PnLViewProps> = ({
                                   title="ลบบิล"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
-                                  <span>ลบบิล</span>
+                                  <span>{isFullAdmin ? 'ลบบิล' : b.pendingDelete ? 'รออนุมัติ' : 'แจ้งลบบิล'}</span>
                                 </button>
                               </div>
                             </td>

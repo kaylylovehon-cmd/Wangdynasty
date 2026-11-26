@@ -6,6 +6,7 @@ import {
   getDoc,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -14,6 +15,7 @@ import {
 } from 'firebase/firestore';
 import { AdminView, type StaffAccessPayload } from './components/AdminView';
 import { HomeView } from './components/HomeView';
+import { MemberPortalView } from './components/MemberPortalView';
 import { MemberView } from './components/MemberView';
 import {
   AdminDeleteStockModal,
@@ -51,6 +53,7 @@ import {
   calculateStockTaxSummary,
   calculateWeeklyBaseSalary,
   copyImageDataUrlToClipboard,
+  getDefaultGoldTaelConfig,
   getDefaultQuestConfigs,
   getDefaultRolePaymentRules,
   getDefaultWeeklyShareRuleConfigs,
@@ -60,12 +63,14 @@ import {
   getMergedStoreSetMenus,
   getStoreObj,
   isMemberPosCartItem,
+  isValidFourDigitPin,
   mergeQuestConfigs,
   mergeRolePaymentRules,
   normalizeAllowedStores,
   playKitchenOrderChime,
   playPosOrderSentChime,
   playSoftClickSound,
+  sanitizeGoldTaelConfig,
   sanitizeRolePaymentRule,
   sanitizeStoreQuestConfig,
   unlockAudioContext,
@@ -78,7 +83,15 @@ import {
   getSunSatWeekBounds,
   matchSalaryRecordToWeeklyBucket,
   normalizeStaffDisplayName,
+  toLocalDateStr,
 } from './utils/payroll';
+import {
+  buildMemberPosAccumulations,
+  getOrderDateKeyAndMs,
+  isDateKeyInPeriod,
+  matchOrderToMember,
+} from './utils/goldTaels';
+import { buildAggregatedChecklist } from './utils/kitchen';
 import {
   OperationType,
   WORKSPACE_ID,
@@ -88,10 +101,15 @@ import {
   handleFirestoreError,
 } from './firebase';
 import type {
+  AdminNotification,
   AppState,
   AppViewName,
   AttendanceLog,
   BagLog,
+  GoldTaelConfig,
+  GoldTaelRedemption,
+  GoldTaelResetLog,
+  GoldTaelRewardItem,
   Member,
   MemberStatusFilter,
   MenuItem,
@@ -228,11 +246,15 @@ function createDefaultState(): AppState {
     menuPriceOverrides: {},
     members: [],
     memberStatusFilter: local.memberStatusFilter || 'all',
+    adminNotifications: [],
     bagLogs: [],
     weeklyProfitShares: [],
     weeklyShareRules: getDefaultWeeklyShareRuleConfigs(),
     rolePaymentRules: getDefaultRolePaymentRules(),
     questConfigs: getDefaultQuestConfigs(),
+    goldTaelConfig: getDefaultGoldTaelConfig(),
+    goldTaelRedemptions: [],
+    goldTaelResetLogs: [],
     pnlDatePreset: local.pnlDatePreset || 'all',
   };
 }
@@ -240,6 +262,7 @@ function createDefaultState(): AppState {
 export default function App() {
   const [appState, setAppState] = useState<AppState>(() => createDefaultState());
   const [currentView, setCurrentView] = useState<AppViewName>('home');
+  const [memberPortalSessionId, setMemberPortalSessionId] = useState<number | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   // Auth modals state
@@ -313,6 +336,8 @@ export default function App() {
   const customStockDocIdsRef = useRef<Map<string, string>>(new Map());
   const bagLogDocIdsRef = useRef<Map<number, string>>(new Map());
   const weeklyShareDocIdsRef = useRef<Map<number, string>>(new Map());
+  const goldTaelRedemptionDocIdsRef = useRef<Map<number, string>>(new Map());
+  const adminNotificationDocIdsRef = useRef<Map<number, string>>(new Map());
 
   const activeScreenRef = useRef<{
     currentView: AppViewName;
@@ -628,6 +653,7 @@ export default function App() {
             lsInventoryBalances: {},
             rolePaymentRules: getDefaultRolePaymentRules(),
             questConfigs: getDefaultQuestConfigs(),
+            goldTaelConfig: getDefaultGoldTaelConfig(),
             updatedAt: serverTimestamp(),
           });
           PRESET_STAFF_DIRECTORY.forEach((preset, idx) => {
@@ -671,6 +697,7 @@ export default function App() {
             weeklyShareRules?: AppState['weeklyShareRules'];
             rolePaymentRules?: RolePaymentRule[];
             questConfigs?: StoreQuestConfig[];
+            goldTaelConfig?: Partial<GoldTaelConfig>;
           };
           const mergedRoles =
             Array.isArray(data.roles) && data.roles.length > 0
@@ -698,6 +725,7 @@ export default function App() {
           const loadedQuestConfigs = mergeQuestConfigs(
             Array.isArray(data.questConfigs) ? data.questConfigs : []
           );
+          const loadedGoldTaelConfig = sanitizeGoldTaelConfig(data.goldTaelConfig);
           setAppState((prev) => ({
             ...prev,
             roles: mergedRoles,
@@ -706,6 +734,7 @@ export default function App() {
             weeklyShareRules: loadedShareRules,
             rolePaymentRules: loadedRoleRules,
             questConfigs: loadedQuestConfigs,
+            goldTaelConfig: loadedGoldTaelConfig,
           }));
         },
         (error) =>
@@ -1271,6 +1300,95 @@ export default function App() {
       )
     );
 
+    // 16. Gold Tael Redemptions
+    unsubscribers.push(
+      onSnapshot(
+        query(
+          collection(db, 'gold_tael_redemptions'),
+          where('workspaceId', '==', WORKSPACE_ID)
+        ),
+        (snap) => {
+          const idMap = new Map<number, string>();
+          const redemptions: GoldTaelRedemption[] = snap.docs
+            .map((d) => {
+              const raw = d.data() as GoldTaelRedemption & {
+                createdAt?: { toDate?: () => Date };
+              };
+              idMap.set(Number(raw.id), d.id);
+              const derivedIso =
+                raw.redeemedAtIso ||
+                (raw.createdAt && typeof raw.createdAt.toDate === 'function'
+                  ? raw.createdAt.toDate().toISOString()
+                  : '');
+              return {
+                ...raw,
+                redeemedAtIso: derivedIso,
+              };
+            })
+            .sort((a, b) => Number(b.id) - Number(a.id));
+          goldTaelRedemptionDocIdsRef.current = idMap;
+          setAppState((prev) => ({ ...prev, goldTaelRedemptions: redemptions }));
+        },
+        (error) =>
+          handleFirestoreError(
+            error,
+            OperationType.LIST,
+            'gold_tael_redemptions'
+          )
+      )
+    );
+
+    // 17. Admin Notifications (Member PIN reset, Stock delete, POS delete)
+    unsubscribers.push(
+      onSnapshot(
+        query(
+          collection(db, 'admin_notifications'),
+          where('workspaceId', '==', WORKSPACE_ID)
+        ),
+        (snap) => {
+          const idMap = new Map<number, string>();
+          const notifications: AdminNotification[] = snap.docs
+            .map((d) => {
+              const raw = d.data() as AdminNotification;
+              idMap.set(Number(raw.id), d.id);
+              return raw;
+            })
+            .sort((a, b) => Number(b.id) - Number(a.id))
+            .slice(0, 150);
+          adminNotificationDocIdsRef.current = idMap;
+          setAppState((prev) => ({ ...prev, adminNotifications: notifications }));
+        },
+        (error) =>
+          handleFirestoreError(
+            error,
+            OperationType.LIST,
+            'admin_notifications'
+          )
+      )
+    );
+
+    // 18. Gold Tael Monthly Reset Logs
+    unsubscribers.push(
+      onSnapshot(
+        query(
+          collection(db, 'gold_tael_reset_logs'),
+          where('workspaceId', '==', WORKSPACE_ID)
+        ),
+        (snap) => {
+          const logs: GoldTaelResetLog[] = snap.docs
+            .map((d) => d.data() as GoldTaelResetLog)
+            .sort((a, b) => Number(b.id) - Number(a.id));
+          setAppState((prev) => ({ ...prev, goldTaelResetLogs: logs }));
+        },
+        (error) =>
+          handleFirestoreError(
+            error,
+            OperationType.LIST,
+            'gold_tael_reset_logs'
+          )
+      )
+    );
+
     return () => {
       cancelled = true;
       ordersHydratedRef.current = false;
@@ -1334,7 +1452,7 @@ export default function App() {
   }, [currentUserRecord?.accessType, currentUserRecord?.role, appState.activeRole]);
 
   useEffect(() => {
-    if (currentView === 'home') return;
+    if (currentView === 'home' || currentView === 'member_portal') return;
     if (!appState.currentUser?.name) {
       setCurrentView('home');
       return;
@@ -1527,6 +1645,10 @@ export default function App() {
   };
 
   const handleNavigate = (viewName: AppViewName) => {
+    if (viewName === 'member_portal') {
+      setCurrentView('member_portal');
+      return;
+    }
     const isLoggedIn = Boolean(appState.currentUser?.name);
     if (viewName !== 'home' && !isLoggedIn) {
       showToast('กรุณาเข้าสู่ระบบ (Login) ก่อนใช้งานเมนูต่างๆ', 'error');
@@ -1549,6 +1671,265 @@ export default function App() {
       return;
     }
     setCurrentView(viewName);
+  };
+
+  // ==================== ADMIN NOTIFICATIONS & MEMBER PIN HELPERS ====================
+  const createAdminNotification = async (payload: {
+    type: AdminNotification['type'];
+    title: string;
+    message: string;
+    memberId?: number;
+    memberName?: string;
+    memberCode?: string;
+    targetId?: number;
+    storeId?: string;
+    storeName?: string;
+    billNo?: string;
+    requestedBy: string;
+  }): Promise<boolean> => {
+    const id = createUniqueIntId();
+    const docId = String(id);
+    const requestedAt = new Date().toLocaleString('th-TH', {
+      dateStyle: 'short',
+      timeStyle: 'short',
+    });
+    const docData: Record<string, unknown> = {
+      workspaceId: WORKSPACE_ID,
+      id,
+      type: payload.type,
+      title: String(payload.title || '').trim().slice(0, 160),
+      message: String(payload.message || '').trim().slice(0, 400),
+      requestedBy: String(payload.requestedBy || 'ระบบ').trim().slice(0, 120) || 'ระบบ',
+      requestedAt: requestedAt.slice(0, 80),
+      isResolved: false,
+      actorUid: getStaffActorId(payload.requestedBy),
+      createdAt: serverTimestamp(),
+    };
+    if (payload.memberId !== undefined) docData.memberId = Number(payload.memberId);
+    if (payload.memberName) docData.memberName = String(payload.memberName).slice(0, 120);
+    if (payload.memberCode) docData.memberCode = String(payload.memberCode).slice(0, 40);
+    if (payload.targetId !== undefined) docData.targetId = Number(payload.targetId);
+    if (payload.storeId) docData.storeId = String(payload.storeId).slice(0, 64);
+    if (payload.storeName) docData.storeName = String(payload.storeName).slice(0, 120);
+    if (payload.billNo) docData.billNo = String(payload.billNo).slice(0, 40);
+
+    try {
+      await setDoc(doc(db, 'admin_notifications', docId), docData);
+      return true;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `admin_notifications/${docId}`);
+      return false;
+    }
+  };
+
+  const resolveAdminNotificationsByFilter = async (
+    predicate: (n: AdminNotification) => boolean
+  ) => {
+    const matching = appState.adminNotifications.filter(
+      (n) => !n.isResolved && predicate(n)
+    );
+    if (matching.length === 0) return;
+    const resolverName = appState.currentUser?.name || 'Admin';
+    const resolvedAt = new Date().toLocaleString('th-TH', {
+      dateStyle: 'short',
+      timeStyle: 'short',
+    });
+    const ops: BatchOp[] = matching.map((n) => (batch) => {
+      const docId = adminNotificationDocIdsRef.current.get(n.id) || String(n.id);
+      batch.update(doc(db, 'admin_notifications', docId), {
+        isResolved: true,
+        resolvedBy: String(resolverName).slice(0, 120),
+        resolvedAt: resolvedAt.slice(0, 80),
+        updatedAt: serverTimestamp(),
+      });
+    });
+    try {
+      await commitBatchOps(ops);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, 'admin_notifications');
+    }
+  };
+
+  const handleUpdateMemberPin = async (
+    memberId: number,
+    nextPin: string,
+    notifId?: number,
+    allowCustomerFirstSetup = false
+  ): Promise<boolean> => {
+    const member = appState.members.find((m) => Number(m.id) === Number(memberId));
+    if (!member) return false;
+    const cleanPin = String(nextPin || '').trim();
+    if (cleanPin !== '' && !isValidFourDigitPin(cleanPin)) {
+      showToast('รหัส PIN ต้องเป็นตัวเลข 4 หลักเท่านั้น', 'error');
+      return false;
+    }
+    if (!allowCustomerFirstSetup && !isFullAdmin) {
+      showToast('เฉพาะตำแหน่ง Admin เท่านั้นที่แก้ไข PIN ลูกค้าได้', 'error');
+      return false;
+    }
+    if (allowCustomerFirstSetup && isValidFourDigitPin(member.pin)) {
+      showToast('บัญชีนี้ตั้งรหัส PIN ไปแล้ว หากลืมรหัสกรุณากดปุ่มแจ้ง Admin', 'error');
+      return false;
+    }
+
+    const docId = memberDocIdsRef.current.get(memberId) || String(memberId);
+    try {
+      await updateDoc(doc(db, 'members', docId), {
+        pin: cleanPin,
+        updatedAt: serverTimestamp(),
+      });
+      if (isFullAdmin) {
+        await resolveAdminNotificationsByFilter(
+          (n) =>
+            n.type === 'member_pin_reset' &&
+            ((notifId !== undefined && Number(n.id) === Number(notifId)) ||
+              Number(n.memberId) === Number(memberId))
+        );
+      }
+      showToast(
+        cleanPin
+          ? `บันทึกรหัส PIN 4 หลักของ ${member.name} เรียบร้อยแล้ว`
+          : `ล้างรหัส PIN ของ ${member.name} แล้ว ลูกค้าสามารถตั้งรหัสใหม่ได้ทันที`,
+        'success'
+      );
+      return true;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `members/${docId}`);
+      return false;
+    }
+  };
+
+  const handleRedeemGoldTaelRewardAction = async (params: {
+    member: Member;
+    reward: GoldTaelRewardItem;
+    note?: string;
+    redeemedBy: string;
+    enforceAdminOnly: boolean;
+  }): Promise<boolean> => {
+    if (params.enforceAdminOnly && !isFullAdmin) {
+      showToast('เฉพาะ Admin เท่านั้นที่ทำรายการแลกรางวัลได้', 'error');
+      return false;
+    }
+    const id = createUniqueIntId();
+    const docId = String(id);
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const redeemedAtStr = now.toLocaleString('th-TH', {
+      dateStyle: 'short',
+      timeStyle: 'short',
+    });
+
+    try {
+      const result = await runTransaction(db, async (tx) => {
+        const wsRef = doc(db, 'workspaces', WORKSPACE_ID);
+        const wsSnap = await tx.get(wsRef);
+        const freshConfig = sanitizeGoldTaelConfig(
+          wsSnap.exists() ? wsSnap.data().goldTaelConfig : appState.goldTaelConfig
+        );
+        const freshReward = freshConfig.rewards.find(
+          (r) => r.id === params.reward.id
+        );
+        if (!freshReward || !freshReward.enabled) {
+          throw new Error('ไม่พบของรางวัลนี้ หรือของรางวัลถูกปิดการใช้งานแล้ว');
+        }
+        const hasFiniteStock =
+          typeof freshReward.stockQty === 'number' &&
+          Number.isFinite(freshReward.stockQty);
+        if (hasFiniteStock && Number(freshReward.stockQty) <= 0) {
+          throw new Error('ของรางวัลนี้ถูกแลกหมดแล้ว');
+        }
+
+        const rows = buildMemberPosAccumulations({
+          members: [params.member],
+          shopOrders: appState.shopOrders,
+          redemptions: appState.goldTaelRedemptions,
+          goldTaelConfig: freshConfig,
+          startDate: '',
+          endDate: '',
+          storeId: 'all',
+        });
+        const liveRemaining = rows[0]?.remainingTaels ?? 0;
+        const taelsNeeded = Math.max(
+          1,
+          Math.round(Number(freshReward.taelsRequired || 1))
+        );
+        if (liveRemaining < taelsNeeded) {
+          throw new Error(
+            `ตำลึงทองไม่พอแลก (มี ${liveRemaining} ตำลึง ต้องใช้ ${taelsNeeded} ตำลึง)`
+          );
+        }
+
+        tx.set(doc(db, 'gold_tael_redemptions', docId), {
+          workspaceId: WORKSPACE_ID,
+          id,
+          memberId: Number(params.member.id),
+          memberName: String(params.member.name || '').slice(0, 120),
+          memberCode: String(params.member.code || '').slice(0, 40),
+          rewardId: String(freshReward.id || '').slice(0, 64),
+          rewardName: String(freshReward.name || '').slice(0, 120),
+          taelsSpent: taelsNeeded,
+          redeemedBy: String(
+            params.redeemedBy || params.member.name || 'Member'
+          ).slice(0, 120),
+          redeemedAt: redeemedAtStr.slice(0, 80),
+          redeemedAtIso: nowIso,
+          note: String(params.note || '').slice(0, 200),
+          isFulfilled: false,
+          actorUid: getStaffActorId(
+            params.redeemedBy || params.member.name || 'Member'
+          ),
+          createdAt: serverTimestamp(),
+        });
+
+        if (hasFiniteStock) {
+          const nextRewards = freshConfig.rewards.map((r) =>
+            r.id === freshReward.id
+              ? {
+                  ...r,
+                  stockQty: Math.max(0, Number(r.stockQty || 0) - 1),
+                  updatedAtIso: nowIso,
+                }
+              : r
+          );
+          const nextConfig = sanitizeGoldTaelConfig({
+            ...freshConfig,
+            rewards: nextRewards,
+            updatedAtIso: nowIso,
+          });
+          tx.update(wsRef, {
+            goldTaelConfig: nextConfig,
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        return {
+          rewardName: freshReward.name,
+          taelsNeeded,
+        };
+      });
+
+      showToast(
+        `แลกรางวัล "${result.rewardName}" ให้ ${params.member.name} (-${result.taelsNeeded} ตำลึง) เรียบร้อยแล้ว`,
+        'success'
+      );
+      return true;
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        (error.message.includes('หมดแล้ว') ||
+          error.message.includes('ไม่พอ') ||
+          error.message.includes('ไม่พบของรางวัล'))
+      ) {
+        showToast(error.message, 'error');
+      } else {
+        handleFirestoreError(
+          error,
+          OperationType.CREATE,
+          `gold_tael_redemptions/${docId}`
+        );
+      }
+      return false;
+    }
   };
 
   // Helper to write attendance log to Firestore
@@ -1898,50 +2279,77 @@ export default function App() {
       setWelcomeSetModalOpen(true);
       return;
     }
+    let nextQty = 1;
     setAppState((prev) => {
       const curCart = [...(prev.shopCarts[storeId] || [])];
-      curCart.push({
-        uid: createUniqueIntId(),
-        menuId: setObj.id,
-        name: `${setObj.code} - ${setObj.name}`,
-        image: 'https://i.postimg.cc/MZhryJfC/image.png',
-        qty: 1,
-        unitPrice: Number(setObj.price || 0),
-        isSet: true,
-        subItems: structuredClone(setObj.items || []),
-      });
+      const idx = curCart.findIndex((c) => c.isSet && c.menuId === setObj.id);
+      if (idx >= 0) {
+        nextQty = Number(curCart[idx].qty || 1) + 1;
+        curCart[idx] = { ...curCart[idx], qty: nextQty };
+      } else {
+        curCart.push({
+          uid: createUniqueIntId(),
+          menuId: setObj.id,
+          name: `${setObj.code} - ${setObj.name}`,
+          image: 'https://i.postimg.cc/MZhryJfC/image.png',
+          qty: 1,
+          unitPrice: Number(setObj.price || 0),
+          isSet: true,
+          subItems: structuredClone(setObj.items || []),
+        });
+      }
       return {
         ...prev,
         shopCarts: { ...prev.shopCarts, [storeId]: curCart },
       };
     });
-    showToast(`เพิ่มเซ็ต "${setObj.name}" ลงบิลแล้ว`, 'success');
+    showToast(
+      nextQty > 1
+        ? `เพิ่มเซ็ต "${setObj.name}" (×${nextQty}) ลงบิลแล้ว`
+        : `เพิ่มเซ็ต "${setObj.name}" ลงบิลแล้ว`,
+      'success'
+    );
   };
 
   const handleConfirmWelcomeSet = (foodName: string, drinkName: string) => {
     const storeId = appState.activeShopStore || 'tropical_heights';
+    const welcomeName = `SET 06 - Welcome Set (${foodName} + ${drinkName})`;
+    let nextQty = 1;
     setAppState((prev) => {
       const curCart = [...(prev.shopCarts[storeId] || [])];
-      curCart.push({
-        uid: createUniqueIntId(),
-        menuId: 'set_06',
-        name: `SET 06 - Welcome Set (${foodName} + ${drinkName})`,
-        image: 'https://i.postimg.cc/MZhryJfC/image.png',
-        qty: 1,
-        unitPrice: 0,
-        isSet: true,
-        subItems: [
-          { name: foodName, qty: 1 },
-          { name: drinkName, qty: 1 },
-        ],
-      });
+      const idx = curCart.findIndex(
+        (c) => c.isSet && c.menuId === 'set_06' && c.name === welcomeName
+      );
+      if (idx >= 0) {
+        nextQty = Number(curCart[idx].qty || 1) + 1;
+        curCart[idx] = { ...curCart[idx], qty: nextQty };
+      } else {
+        curCart.push({
+          uid: createUniqueIntId(),
+          menuId: 'set_06',
+          name: welcomeName,
+          image: 'https://i.postimg.cc/MZhryJfC/image.png',
+          qty: 1,
+          unitPrice: 0,
+          isSet: true,
+          subItems: [
+            { name: foodName, qty: 1 },
+            { name: drinkName, qty: 1 },
+          ],
+        });
+      }
       return {
         ...prev,
         shopCarts: { ...prev.shopCarts, [storeId]: curCart },
       };
     });
     setWelcomeSetModalOpen(false);
-    showToast('เพิ่ม Welcome Set (WANG MEMBER) ลงบิลแล้ว', 'success');
+    showToast(
+      nextQty > 1
+        ? `เพิ่ม Welcome Set (WANG MEMBER) (×${nextQty}) ลงบิลแล้ว`
+        : 'เพิ่ม Welcome Set (WANG MEMBER) ลงบิลแล้ว',
+      'success'
+    );
   };
 
   const handleSubmitOrderToKitchen = async () => {
@@ -1989,20 +2397,7 @@ export default function App() {
     const discountLabel =
       disc.preset === 'staff' ? `ส่วนลดพนักงาน ${percent}%` : `${percent}%`;
 
-    const checklist: ShopOrder['checklist'] = [];
-    cart.forEach((row) => {
-      const subList =
-        row.subItems && row.subItems.length > 0
-          ? row.subItems
-          : [{ name: row.name, qty: 1 }];
-      subList.forEach((sub) => {
-        checklist.push({
-          id: createUniqueIntId(),
-          label: `${sub.name} × ${Number(sub.qty || 1) * Number(row.qty || 1)}`,
-          done: false,
-        });
-      });
-    });
+    const checklist = buildAggregatedChecklist(cart, createUniqueIntId);
 
     const now = new Date();
     const editingId = appState.editingShopOrderId;
@@ -2096,37 +2491,15 @@ export default function App() {
     const existingOrd = appState.shopOrders.find((o) => o.id === orderId);
     if (!existingOrd) return;
 
-    const doneCountsByLabel = new Map<string, number>();
-    (existingOrd.checklist || []).forEach((c) => {
-      if (c.done) {
-        doneCountsByLabel.set(c.label, (doneCountsByLabel.get(c.label) || 0) + 1);
-      }
-    });
-
     const isAlreadyCookedOrServed =
       existingOrd.status === 'cooked' || existingOrd.status === 'served';
 
-    const nextChecklist: ShopOrder['checklist'] = [];
-    payload.items.forEach((row) => {
-      const subList =
-        row.subItems && row.subItems.length > 0
-          ? row.subItems
-          : [{ name: row.name, qty: 1 }];
-      subList.forEach((sub) => {
-        const label = `${sub.name} × ${Number(sub.qty || 1) * Number(row.qty || 1)}`;
-        const prevDoneCount = doneCountsByLabel.get(label) || 0;
-        let done = isAlreadyCookedOrServed;
-        if (prevDoneCount > 0) {
-          done = true;
-          doneCountsByLabel.set(label, prevDoneCount - 1);
-        }
-        nextChecklist.push({
-          id: createUniqueIntId(),
-          label,
-          done,
-        });
-      });
-    });
+    const nextChecklist = buildAggregatedChecklist(
+      payload.items,
+      createUniqueIntId,
+      existingOrd.checklist || [],
+      isAlreadyCookedOrServed
+    );
 
     const docId = orderDocIdsRef.current.get(orderId) || String(orderId);
     setKitchenEditingOrder(null);
@@ -2159,14 +2532,56 @@ export default function App() {
     }
   };
 
+  const handleRequestDeletePosOrder = async (orderId: number) => {
+    const ord = appState.shopOrders.find((o) => o.id === orderId);
+    if (!ord) return;
+    const docId = orderDocIdsRef.current.get(orderId) || String(orderId);
+    const requester = appState.currentUser?.name || 'พนักงาน';
+    const requestedAt = new Date().toLocaleString('th-TH', {
+      dateStyle: 'short',
+      timeStyle: 'short',
+    });
+    try {
+      await updateDoc(doc(db, 'shop_orders', docId), {
+        pendingDelete: true,
+        deleteRequestedBy: String(requester).slice(0, 120),
+        deleteRequestedAt: requestedAt.slice(0, 64),
+        updatedAt: serverTimestamp(),
+      });
+      await createAdminNotification({
+        type: 'pos_delete_request',
+        title: 'พนักงานแจ้งลบบิล POS',
+        message: `${requester} แจ้งขอลบบิล ${ord.billNo} (${ord.storeName}) · ลูกค้า ${ord.customerName} ยอด ${Number(ord.grandTotal || 0).toLocaleString('th-TH')} ฿`,
+        targetId: ord.id,
+        storeId: ord.storeId,
+        storeName: ord.storeName,
+        billNo: ord.billNo,
+        requestedBy: requester,
+      });
+      showToast(
+        `ส่งคำขอลบบิล POS ${ord.billNo} ไปยังกระดิ่งแจ้งเตือน Admin แล้ว`,
+        'warning'
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `shop_orders/${docId}`);
+    }
+  };
+
   const handleConfirmDeleteKitchenOrder = async (orderId: number) => {
     const ord = appState.shopOrders.find((o) => o.id === orderId);
     const docId = orderDocIdsRef.current.get(orderId) || String(orderId);
     setKitchenDeletingOrder(null);
+    if (!isFullAdmin) {
+      await handleRequestDeletePosOrder(orderId);
+      return;
+    }
     try {
       await deleteDoc(doc(db, 'shop_orders', docId));
+      await resolveAdminNotificationsByFilter(
+        (n) => n.type === 'pos_delete_request' && Number(n.targetId) === Number(orderId)
+      );
       showToast(
-        `ลบบิลออเดอร์ ${ord?.billNo || ''} ออกจากครัวเรียบร้อยแล้ว`,
+        `ลบบิลออเดอร์ ${ord?.billNo || ''} ออกจากระบบเรียบร้อยแล้ว`,
         'info'
       );
     } catch (error) {
@@ -2611,6 +3026,9 @@ export default function App() {
     ? appState.stockLogs.find((l) => l.id === adminDeleteStockId) || null
     : null;
 
+  const pendingStockDeleteLogs = appState.stockLogs.filter((l) => l.pendingDelete);
+  const pendingPosDeleteOrders = appState.shopOrders.filter((o) => o.pendingDelete);
+
   return (
     <div className="min-h-screen flex flex-col">
       <Navbar
@@ -2623,8 +3041,48 @@ export default function App() {
         canAccessPnL={canAccessPnL}
         canAccessQuest={canAccessQuest}
         openShopSessions={appState.openShopSessions}
+        adminNotifications={appState.adminNotifications}
+        pendingStockDeleteLogs={pendingStockDeleteLogs}
+        pendingPosDeleteOrders={pendingPosDeleteOrders}
         onSwitchRole={handleSwitchActiveRole}
         onLogout={handleLogout}
+        onResolveNotification={(notifId) =>
+          void resolveAdminNotificationsByFilter(
+            (n) => Number(n.id) === Number(notifId)
+          )
+        }
+        onResolveAllNotifications={() =>
+          void resolveAdminNotificationsByFilter(() => true)
+        }
+        onQuickResetMemberPinFromBell={(memberId, newPin, notifId) =>
+          handleUpdateMemberPin(memberId, newPin, notifId, false)
+        }
+        onGoToMemberView={() => handleNavigate('member')}
+        onOpenStockDeleteFromBell={(logId) => setAdminDeleteStockId(logId)}
+        onApprovePosDeleteFromBell={(orderId) =>
+          void handleConfirmDeleteKitchenOrder(orderId)
+        }
+        onCancelPosDeleteFromBell={async (orderId) => {
+          const docId = orderDocIdsRef.current.get(orderId) || String(orderId);
+          try {
+            await updateDoc(doc(db, 'shop_orders', docId), {
+              pendingDelete: false,
+              updatedAt: serverTimestamp(),
+            });
+            await resolveAdminNotificationsByFilter(
+              (n) =>
+                n.type === 'pos_delete_request' &&
+                Number(n.targetId) === Number(orderId)
+            );
+            showToast('ยกเลิกคำขอลบบิล POS แล้ว', 'info');
+          } catch (error) {
+            handleFirestoreError(
+              error,
+              OperationType.UPDATE,
+              `shop_orders/${docId}`
+            );
+          }
+        }}
       />
 
       <main className="flex-1 w-full">
@@ -2651,6 +3109,64 @@ export default function App() {
           />
         )}
 
+        {currentView === 'member_portal' && (
+          <MemberPortalView
+            members={appState.members}
+            shopOrders={appState.shopOrders}
+            goldTaelConfig={appState.goldTaelConfig}
+            goldTaelRedemptions={appState.goldTaelRedemptions}
+            loggedInMemberId={memberPortalSessionId}
+            onLoginMember={(memberId) => setMemberPortalSessionId(memberId)}
+            onLogoutMember={() => setMemberPortalSessionId(null)}
+            onBackHome={() => setCurrentView('home')}
+            onSetupMemberPin={(memberId, pin) =>
+              handleUpdateMemberPin(memberId, pin, undefined, true)
+            }
+            onRequestPinReset={async (member, note) => {
+              const hasOpen = appState.adminNotifications.some(
+                (n) =>
+                  !n.isResolved &&
+                  n.type === 'member_pin_reset' &&
+                  Number(n.memberId) === Number(member.id)
+              );
+              if (hasOpen) {
+                showToast(
+                  'คำขอแจ้งเปลี่ยนรหัสของคุณถูกส่งไปที่ Admin แล้ว กรุณารอสักครู่',
+                  'info'
+                );
+                return true;
+              }
+              const ok = await createAdminNotification({
+                type: 'member_pin_reset',
+                title: 'ลูกค้าแจ้งลืมรหัส PIN (Member)',
+                message: note
+                  ? `ลูกค้า ${member.name} (${member.code}) แจ้งลืมรหัส/ขอเปลี่ยนรหัส PIN · หมายเหตุ: ${note}`
+                  : `ลูกค้า ${member.name} (${member.code}) แจ้งลืมรหัส PIN / ขอรีเซ็ตรหัสเข้าใช้งาน Member`,
+                memberId: member.id,
+                memberName: member.name,
+                memberCode: member.code,
+                requestedBy: member.name,
+              });
+              if (ok) {
+                showToast(
+                  'ส่งแจ้งเตือนไปยังกระดิ่ง Admin เรียบร้อยแล้ว',
+                  'success'
+                );
+              }
+              return ok;
+            }}
+            onMemberRedeemReward={({ member, reward, note }) =>
+              handleRedeemGoldTaelRewardAction({
+                member,
+                reward,
+                note,
+                redeemedBy: member.name,
+                enforceAdminOnly: false,
+              })
+            }
+          />
+        )}
+
         {currentView === 'wangdynasty' && isFullAdmin && (
           <WangdynastyView
             activeTab={appState.activeWangdynastyTab}
@@ -2662,6 +3178,11 @@ export default function App() {
             attendanceLogs={appState.attendanceLogs}
             payoutCancelLogs={appState.payoutCancelLogs}
             lsInventoryBalances={appState.lsInventoryBalances}
+            goldTaelConfig={appState.goldTaelConfig}
+            goldTaelRedemptions={appState.goldTaelRedemptions}
+            goldTaelResetLogs={appState.goldTaelResetLogs}
+            members={appState.members}
+            shopOrders={appState.shopOrders}
             isFullAdmin={isFullAdmin}
             onSwitchTab={(tab: WangdynastyTab) =>
               setAppState((prev) => ({ ...prev, activeWangdynastyTab: tab }))
@@ -2690,6 +3211,300 @@ export default function App() {
                   OperationType.UPDATE,
                   `workspaces/${WORKSPACE_ID}`
                 );
+                return false;
+              }
+            }}
+            onSaveGoldTaelConfig={async (nextConfig) => {
+              if (!isFullAdmin) {
+                showToast(
+                  'เฉพาะ Admin สูงสุดเท่านั้นที่สามารถตั้งค่าสะสมตำลึงทองได้',
+                  'error'
+                );
+                return false;
+              }
+              const sanitized = sanitizeGoldTaelConfig({
+                ...nextConfig,
+                updatedBy: appState.currentUser?.name || 'Admin',
+                updatedAtIso: new Date().toISOString(),
+              });
+              try {
+                await updateDoc(doc(db, 'workspaces', WORKSPACE_ID), {
+                  goldTaelConfig: sanitized,
+                  updatedAt: serverTimestamp(),
+                });
+                showToast(
+                  `บันทึกการตั้งค่าสะสมตำลึงทอง (${sanitized.bahtPerTael.toLocaleString('th-TH')} ฿ = 1 ตำลึง · ${sanitized.rewards.length} ของรางวัล) แล้ว`,
+                  'success'
+                );
+                return true;
+              } catch (error) {
+                handleFirestoreError(
+                  error,
+                  OperationType.UPDATE,
+                  `workspaces/${WORKSPACE_ID}`
+                );
+                return false;
+              }
+            }}
+            onConfirmMonthlyGoldTaelReset={async (payload) => {
+              if (!isFullAdmin) {
+                showToast(
+                  'เฉพาะ Admin สูงสุดเท่านั้นที่ยืนยันรีเซ็ทตำลึงทองประจำเดือนได้',
+                  'error'
+                );
+                return false;
+              }
+              const resetLogId = createUniqueIntId();
+              const now = new Date();
+              const nowIso = now.toISOString();
+              const resetAtDisplay = now.toLocaleString('th-TH', {
+                dateStyle: 'short',
+                timeStyle: 'short',
+              });
+              const adminName = appState.currentUser?.name || 'Admin';
+              const nextConfig = sanitizeGoldTaelConfig({
+                ...appState.goldTaelConfig,
+                activeCycleStartIso: nowIso,
+                lastResetMonthKey: payload.cycleMonthKey,
+                lastResetBy: adminName,
+                lastResetAtIso: nowIso,
+                updatedBy: adminName,
+                updatedAtIso: nowIso,
+              });
+              try {
+                const batch = writeBatch(db);
+                batch.set(doc(db, 'gold_tael_reset_logs', String(resetLogId)), {
+                  workspaceId: WORKSPACE_ID,
+                  id: resetLogId,
+                  cycleMonthKey: String(payload.cycleMonthKey || '').slice(0, 20),
+                  cycleMonthLabel: String(payload.cycleMonthLabel || '').slice(0, 120),
+                  resetAtIso: nowIso,
+                  resetAtDisplay: resetAtDisplay.slice(0, 80),
+                  confirmedBy: String(adminName).slice(0, 120),
+                  affectedMembers: Math.max(0, Math.round(payload.affectedMembers || 0)),
+                  clearedTaels: Math.max(0, Math.round(payload.clearedTaels || 0)),
+                  note: String(payload.note || '').slice(0, 200),
+                  actorUid: getStaffActorId(adminName),
+                  createdAt: serverTimestamp(),
+                });
+                batch.update(doc(db, 'workspaces', WORKSPACE_ID), {
+                  goldTaelConfig: nextConfig,
+                  updatedAt: serverTimestamp(),
+                });
+                await batch.commit();
+                showToast(
+                  `ยืนยันรีเซ็ทสะสมตำลึงทองประจำเดือน (${payload.cycleMonthLabel}) โดย ${adminName} แล้ว`,
+                  'success'
+                );
+                return true;
+              } catch (error) {
+                handleFirestoreError(
+                  error,
+                  OperationType.UPDATE,
+                  `workspaces/${WORKSPACE_ID}`
+                );
+                return false;
+              }
+            }}
+            onRedeemGoldTaelReward={({ member, reward, note }) =>
+              handleRedeemGoldTaelRewardAction({
+                member,
+                reward,
+                note,
+                redeemedBy: appState.currentUser?.name || 'Admin',
+                enforceAdminOnly: true,
+              })
+            }
+            onToggleRedemptionFulfilled={async (redemptionId, nextFulfilled) => {
+              if (!isFullAdmin) {
+                showToast(
+                  'เฉพาะ Admin เท่านั้นที่อัปเดตสถานะการรับของรางวัลได้',
+                  'error'
+                );
+                return;
+              }
+              const target = appState.goldTaelRedemptions.find(
+                (r) => Number(r.id) === Number(redemptionId)
+              );
+              const docId =
+                goldTaelRedemptionDocIdsRef.current.get(redemptionId) ||
+                String(redemptionId);
+              const staffName = String(
+                appState.currentUser?.name || 'Admin'
+              ).slice(0, 120);
+              const now = new Date();
+              const nowDisplay = now
+                .toLocaleString('th-TH', {
+                  dateStyle: 'short',
+                  timeStyle: 'short',
+                })
+                .slice(0, 80);
+              const nowIso = now.toISOString();
+              try {
+                await updateDoc(doc(db, 'gold_tael_redemptions', docId), {
+                  isFulfilled: nextFulfilled,
+                  fulfilledBy: nextFulfilled ? staffName : '',
+                  fulfilledAt: nextFulfilled ? nowDisplay : '',
+                  fulfilledAtIso: nextFulfilled ? nowIso : '',
+                });
+                showToast(
+                  nextFulfilled
+                    ? `ติ๊ก "ลูกค้าได้รับแล้ว" สำหรับ ${target?.rewardName || 'ของรางวัล'} (${target?.memberName || ''}) แล้ว`
+                    : `เปลี่ยนสถานะ "${target?.rewardName || 'ของรางวัล'}" เป็น "ยังไม่ได้รับ" แล้ว`,
+                  nextFulfilled ? 'success' : 'info'
+                );
+              } catch (error) {
+                handleFirestoreError(
+                  error,
+                  OperationType.UPDATE,
+                  `gold_tael_redemptions/${docId}`
+                );
+              }
+            }}
+            onDeleteGoldTaelRedemption={async (redemptionId) => {
+              if (!isFullAdmin) return;
+              const target = appState.goldTaelRedemptions.find(
+                (r) => Number(r.id) === Number(redemptionId)
+              );
+              const docId =
+                goldTaelRedemptionDocIdsRef.current.get(redemptionId) ||
+                String(redemptionId);
+              try {
+                const batch = writeBatch(db);
+                batch.delete(doc(db, 'gold_tael_redemptions', docId));
+                if (target?.rewardId) {
+                  const currentConfig = sanitizeGoldTaelConfig(
+                    appState.goldTaelConfig
+                  );
+                  const matchedReward = currentConfig.rewards.find(
+                    (rw) => rw.id === target.rewardId
+                  );
+                  if (
+                    matchedReward &&
+                    typeof matchedReward.stockQty === 'number' &&
+                    Number.isFinite(matchedReward.stockQty)
+                  ) {
+                    const nextConfig = sanitizeGoldTaelConfig({
+                      ...currentConfig,
+                      rewards: currentConfig.rewards.map((rw) =>
+                        rw.id === target.rewardId
+                          ? {
+                              ...rw,
+                              stockQty: Number(rw.stockQty || 0) + 1,
+                              updatedAtIso: new Date().toISOString(),
+                            }
+                          : rw
+                      ),
+                      updatedAtIso: new Date().toISOString(),
+                    });
+                    batch.update(doc(db, 'workspaces', WORKSPACE_ID), {
+                      goldTaelConfig: nextConfig,
+                      updatedAt: serverTimestamp(),
+                    });
+                  }
+                }
+                await batch.commit();
+                showToast('ลบประวัติการแลกรางวัลและคืนตำลึงทองให้สมาชิกแล้ว', 'info');
+              } catch (error) {
+                handleFirestoreError(
+                  error,
+                  OperationType.DELETE,
+                  `gold_tael_redemptions/${docId}`
+                );
+              }
+            }}
+            onDeleteCustomerAccumulationRange={async (payload) => {
+              if (!isFullAdmin) {
+                showToast(
+                  'เฉพาะ Admin เท่านั้นที่ลบข้อมูลยอดสะสมลูกค้าได้',
+                  'error'
+                );
+                return false;
+              }
+              const adminName = appState.currentUser?.name || 'Admin';
+              const nowIso = new Date().toISOString();
+              const orderIdSet =
+                payload.orderIds && payload.orderIds.length > 0
+                  ? new Set(payload.orderIds.map((x) => Number(x)))
+                  : null;
+              const matchingOrders = appState.shopOrders.filter((ord) => {
+                if (ord.status !== 'paid' || ord.accumulationDeleted) return false;
+                if (orderIdSet) return orderIdSet.has(Number(ord.id));
+                const matchedMember = matchOrderToMember(ord, appState.members);
+                if (!matchedMember) return false;
+                if (
+                  payload.memberId !== 'all' &&
+                  Number(matchedMember.id) !== Number(payload.memberId)
+                ) {
+                  return false;
+                }
+                if (
+                  payload.storeId !== 'all' &&
+                  ord.storeId !== payload.storeId
+                ) {
+                  return false;
+                }
+                const { dateKey } = getOrderDateKeyAndMs(ord);
+                return isDateKeyInPeriod(dateKey, payload.startDate, payload.endDate);
+              });
+
+              const matchingRedemptions = payload.includeRedemptions
+                ? appState.goldTaelRedemptions.filter((r) => {
+                    if (
+                      payload.memberId !== 'all' &&
+                      Number(r.memberId) !== Number(payload.memberId)
+                    ) {
+                      return false;
+                    }
+                    const rDateKey = r.redeemedAtIso
+                      ? toLocalDateStr(new Date(r.redeemedAtIso))
+                      : '';
+                    return isDateKeyInPeriod(
+                      rDateKey,
+                      payload.startDate,
+                      payload.endDate
+                    );
+                  })
+                : [];
+
+              if (matchingOrders.length === 0 && matchingRedemptions.length === 0) {
+                showToast('ไม่พบรายการยอดสะสมในช่วงวันที่ที่เลือก', 'info');
+                return false;
+              }
+
+              const ops: BatchOp[] = [];
+              matchingOrders.forEach((ord) => {
+                const docId = orderDocIdsRef.current.get(ord.id) || String(ord.id);
+                ops.push((b) =>
+                  b.update(doc(db, 'shop_orders', docId), {
+                    accumulationDeleted: true,
+                    accumulationDeletedBy: String(adminName).slice(0, 120),
+                    accumulationDeletedAt: nowIso,
+                    updatedAt: serverTimestamp(),
+                  })
+                );
+              });
+              matchingRedemptions.forEach((r) => {
+                const docId =
+                  goldTaelRedemptionDocIdsRef.current.get(r.id) || String(r.id);
+                ops.push((b) =>
+                  b.delete(doc(db, 'gold_tael_redemptions', docId))
+                );
+              });
+
+              try {
+                await commitBatchOps(ops);
+                showToast(
+                  `ลบข้อมูลยอดสะสมเรียบร้อยแล้ว (${matchingOrders.length} บิล${
+                    matchingRedemptions.length > 0
+                      ? ` · ${matchingRedemptions.length} ประวัติแลกรางวัล`
+                      : ''
+                  })`,
+                  'success'
+                );
+                return true;
+              } catch (error) {
+                handleFirestoreError(error, OperationType.UPDATE, 'shop_orders');
                 return false;
               }
             }}
@@ -3545,15 +4360,30 @@ export default function App() {
               );
             }}
             onRequestDeleteLog={async (logId) => {
+              const targetLog = appState.stockLogs.find((l) => l.id === logId);
               const docId = stockDocIdsRef.current.get(logId) || String(logId);
+              const requester = appState.currentUser?.name || targetLog?.requester || 'พนักงาน';
               try {
                 await updateDoc(doc(db, 'stock_logs', docId), {
                   pendingDelete: true,
                   updatedAt: serverTimestamp(),
                 });
-                setAdminDeleteStockId(logId);
+                await createAdminNotification({
+                  type: 'stock_delete_request',
+                  title: 'พนักงานแจ้งลบบิล Stock',
+                  message: `${requester} แจ้งขอลบบิล Stock ร้าน ${targetLog?.storeName || ''} ยอด ${Number(targetLog?.grandTotal || 0).toLocaleString('th-TH')} ฿`,
+                  targetId: logId,
+                  storeId: targetLog?.storeId,
+                  storeName: targetLog?.storeName,
+                  requestedBy: requester,
+                });
+                if (isFullAdmin) {
+                  setAdminDeleteStockId(logId);
+                }
                 showToast(
-                  'ส่งคำขอลบรายการแล้ว ต้องให้ Admin ยืนยันอีกครั้ง',
+                  isFullAdmin
+                    ? 'เปิดหน้าต่างยืนยันลบบิล Stock แล้ว'
+                    : 'ส่งคำขอลบบิล Stock ไปยังกระดิ่งแจ้งเตือน Admin แล้ว',
                   'warning'
                 );
               } catch (error) {
@@ -3572,8 +4402,12 @@ export default function App() {
           <MemberView
             members={appState.members}
             statusFilter={appState.memberStatusFilter}
+            isFullAdmin={isFullAdmin}
             onSetStatusFilter={(status: MemberStatusFilter) =>
               setAppState((prev) => ({ ...prev, memberStatusFilter: status }))
+            }
+            onUpdateMemberPin={(memberId, newPin) =>
+              handleUpdateMemberPin(memberId, newPin, undefined, false)
             }
             onRegisterMember={async (name, phone, useWangpass) => {
               const startTier = useWangpass ? 'BLACK' : 'VVIP';
@@ -3797,10 +4631,19 @@ export default function App() {
               showToast(`โหลดบิล ${ord.billNo} กลับมาแก้ไขแล้ว`, 'info');
             }}
             onDeleteShopOrder={async (orderId) => {
+              if (!isFullAdmin) {
+                await handleRequestDeletePosOrder(orderId);
+                return;
+              }
               const ord = appState.shopOrders.find((o) => o.id === orderId);
               const docId = orderDocIdsRef.current.get(orderId) || String(orderId);
               try {
                 await deleteDoc(doc(db, 'shop_orders', docId));
+                await resolveAdminNotificationsByFilter(
+                  (n) =>
+                    n.type === 'pos_delete_request' &&
+                    Number(n.targetId) === Number(orderId)
+                );
                 showToast(
                   `ลบบิล ${ord?.billNo || ''} ออกจากระบบงบกำไรขาดทุนเรียบร้อยแล้ว`,
                   'success'
@@ -3826,14 +4669,25 @@ export default function App() {
               });
             }}
             onRequestDeleteStockLog={async (logId) => {
+              const targetLog = appState.stockLogs.find((l) => l.id === logId);
               const docId = stockDocIdsRef.current.get(logId) || String(logId);
+              const requester = appState.currentUser?.name || targetLog?.requester || 'พนักงาน';
               try {
                 await updateDoc(doc(db, 'stock_logs', docId), {
                   pendingDelete: true,
                   updatedAt: serverTimestamp(),
                 });
+                await createAdminNotification({
+                  type: 'stock_delete_request',
+                  title: 'พนักงานแจ้งลบบิล Stock',
+                  message: `${requester} แจ้งขอลบบิล Stock ร้าน ${targetLog?.storeName || ''} ยอด ${Number(targetLog?.grandTotal || 0).toLocaleString('th-TH')} ฿`,
+                  targetId: logId,
+                  storeId: targetLog?.storeId,
+                  storeName: targetLog?.storeName,
+                  requestedBy: requester,
+                });
                 showToast(
-                  'ส่งคำขออนุมัติลบบิล Stock แล้ว แจ้งเตือนอยู่ที่เมนู Bill Stock',
+                  'ส่งคำขออนุมัติลบบิล Stock ไปยังกระดิ่ง Admin แล้ว',
                   'warning'
                 );
               } catch (error) {
@@ -3851,6 +4705,11 @@ export default function App() {
                   pendingDelete: false,
                   updatedAt: serverTimestamp(),
                 });
+                await resolveAdminNotificationsByFilter(
+                  (n) =>
+                    n.type === 'stock_delete_request' &&
+                    Number(n.targetId) === Number(logId)
+                );
                 showToast('ยกเลิกคำขอลบบิล Stock แล้ว', 'info');
               } catch (error) {
                 handleFirestoreError(
@@ -3904,6 +4763,11 @@ export default function App() {
                   createdAt: serverTimestamp(),
                 });
                 await batch.commit();
+                await resolveAdminNotificationsByFilter(
+                  (n) =>
+                    n.type === 'stock_delete_request' &&
+                    Number(n.targetId) === Number(logId)
+                );
                 showToast(
                   `อนุมัติลบ Bill Stock และบันทึก "ยกเลิก โดย ${cancellerName}" แล้ว`,
                   'success'
@@ -4489,6 +5353,11 @@ export default function App() {
               pendingDelete: false,
               updatedAt: serverTimestamp(),
             });
+            await resolveAdminNotificationsByFilter(
+              (n) =>
+                n.type === 'stock_delete_request' &&
+                Number(n.targetId) === Number(adminDeleteStockId)
+            );
             showToast('ยกเลิกคำขอลบรายการแล้ว', 'info');
           } catch (error) {
             handleFirestoreError(
@@ -4518,6 +5387,7 @@ export default function App() {
           const docId =
             stockDocIdsRef.current.get(adminDeleteStockId) ||
             String(adminDeleteStockId);
+          const approvedStockId = adminDeleteStockId;
           setAdminDeleteStockId(null);
           try {
             const batch = writeBatch(db);
@@ -4546,6 +5416,11 @@ export default function App() {
               });
             }
             await batch.commit();
+            await resolveAdminNotificationsByFilter(
+              (n) =>
+                n.type === 'stock_delete_request' &&
+                Number(n.targetId) === Number(approvedStockId)
+            );
             showToast('Admin ยืนยันลบรายการ Stock และบันทึกประวัติเรียบร้อยแล้ว', 'success');
           } catch (error) {
             handleFirestoreError(
@@ -4669,6 +5544,7 @@ export default function App() {
       <KitchenDeleteOrderModal
         open={Boolean(kitchenDeletingOrder)}
         order={kitchenDeletingOrder}
+        isFullAdmin={isFullAdmin}
         onClose={() => setKitchenDeletingOrder(null)}
         onConfirmDelete={handleConfirmDeleteKitchenOrder}
       />

@@ -1,6 +1,14 @@
-export type AppViewName = 'home' | 'wangdynasty' | 'shop' | 'quest' | 'stock' | 'member' | 'pnl' | 'admin';
+export type AppViewName = 'home' | 'wangdynasty' | 'shop' | 'quest' | 'stock' | 'member' | 'member_portal' | 'pnl' | 'admin';
 
-export type WangdynastyTab = 'payroll' | 'summary' | 'attendance' | 'ls_stock' | 'role_rules';
+export type WangdynastyTab =
+  | 'payroll'
+  | 'summary'
+  | 'attendance'
+  | 'ls_stock'
+  | 'role_rules'
+  | 'gold_taels'
+  | 'customer_accumulation'
+  | 'reward_redemptions';
 export type PayoutStatusFilter = 'all' | 'paid' | 'unpaid';
 export type ShopSubTab = 'order' | 'kitchen';
 export type StockHistoryFilter = 'mine' | 'all';
@@ -21,6 +29,83 @@ export interface StoreQuestConfig {
   endDate?: string;
   updatedBy?: string;
   updatedAtIso?: string;
+}
+
+export interface GoldTaelRewardItem {
+  id: string;
+  name: string;
+  taelsRequired: number;
+  stockQty?: number | null;
+  imageUrl?: string;
+  description?: string;
+  enabled: boolean;
+  updatedAtIso?: string;
+}
+
+export interface GoldTaelConfig {
+  bahtPerTael: number;
+  rewards: GoldTaelRewardItem[];
+  posterUrls?: string[];
+  activeCycleStartIso?: string;
+  lastResetMonthKey?: string;
+  lastResetBy?: string;
+  lastResetAtIso?: string;
+  updatedBy?: string;
+  updatedAtIso?: string;
+}
+
+export interface GoldTaelResetLog {
+  id: number;
+  cycleMonthKey: string;
+  cycleMonthLabel: string;
+  resetAtIso: string;
+  resetAtDisplay: string;
+  confirmedBy: string;
+  affectedMembers: number;
+  clearedTaels: number;
+  note?: string;
+}
+
+export type AdminNotificationType =
+  | 'member_pin_reset'
+  | 'stock_delete_request'
+  | 'pos_delete_request';
+
+export interface AdminNotification {
+  id: number;
+  type: AdminNotificationType;
+  title: string;
+  message: string;
+  memberId?: number;
+  memberName?: string;
+  memberCode?: string;
+  targetId?: number;
+  storeId?: string;
+  storeName?: string;
+  billNo?: string;
+  requestedBy: string;
+  requestedAt: string;
+  isResolved: boolean;
+  resolvedBy?: string;
+  resolvedAt?: string;
+}
+
+export interface GoldTaelRedemption {
+  id: number;
+  memberId: number;
+  memberName: string;
+  memberCode: string;
+  rewardId: string;
+  rewardName: string;
+  taelsSpent: number;
+  redeemedBy: string;
+  redeemedAt: string;
+  redeemedAtIso?: string;
+  note?: string;
+  isFulfilled?: boolean;
+  fulfilledBy?: string;
+  fulfilledAt?: string;
+  fulfilledAtIso?: string;
 }
 
 export interface RolePaymentRule {
@@ -215,6 +300,12 @@ export interface ShopOrder {
   createdTime: string;
   paidAt?: string;
   staffName: string;
+  pendingDelete?: boolean;
+  deleteRequestedBy?: string;
+  deleteRequestedAt?: string;
+  accumulationDeleted?: boolean;
+  accumulationDeletedBy?: string;
+  accumulationDeletedAt?: string;
 }
 
 export interface BagLog {
@@ -333,6 +424,7 @@ export interface Member {
   phone: string;
   tier: MemberTierId;
   expiresAt: string;
+  pin?: string;
 }
 
 export interface MemberTierDef {
@@ -390,6 +482,9 @@ export interface AppState {
   weeklyShareRules: WeeklyProfitShareRuleConfig[];
   rolePaymentRules: RolePaymentRule[];
   questConfigs: StoreQuestConfig[];
+  goldTaelConfig: GoldTaelConfig;
+  goldTaelRedemptions: GoldTaelRedemption[];
+  goldTaelResetLogs: GoldTaelResetLog[];
   stockHistoryFilter: StockHistoryFilter;
   lsInventoryBalances: Record<string, number>;
   customMenus: MenuItem[];
@@ -398,5 +493,6 @@ export interface AppState {
   menuPriceOverrides: Record<string, number>;
   members: Member[];
   memberStatusFilter: MemberStatusFilter;
+  adminNotifications: AdminNotification[];
   pnlDatePreset: PnLDatePreset;
 }

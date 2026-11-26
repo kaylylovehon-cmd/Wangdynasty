@@ -42,6 +42,10 @@ import type {
   TropicalSetMenu,
 } from '../types';
 import { computeStoreQuestMetrics } from '../utils/quest';
+import {
+  buildKitchenDishSummary,
+  parseChecklistLabel,
+} from '../utils/kitchen';
 import { StoreLogo } from './StoreLogo';
 
 interface ShopViewProps {
@@ -269,6 +273,7 @@ export const ShopView: React.FC<ShopViewProps> = ({
   const activeKitchenBills = (shopOrders || []).filter(
     (o) => o.storeId === storeObj.id && o.status !== 'paid'
   );
+  const kitchenDishSummary = buildKitchenDishSummary(activeKitchenBills);
 
   const selectedMemberId = shopSelectedMemberByStore[storeObj.id];
   const selectedMember = (members || []).find(
@@ -787,6 +792,17 @@ export const ShopView: React.FC<ShopViewProps> = ({
                               <span className="text-xs font-extrabold text-red-950 leading-snug block">
                                 {row.name}
                               </span>
+                              {row.isSet && row.subItems && row.subItems.length > 0 && (
+                                <p className="text-[10px] font-semibold text-amber-800/90 mt-0.5 leading-snug">
+                                  ในเซ็ท:{' '}
+                                  {row.subItems
+                                    .map(
+                                      (sub) =>
+                                        `${sub.name} ×${Number(sub.qty || 1) * Number(row.qty || 1)}`
+                                    )
+                                    .join(', ')}
+                                </p>
+                              )}
                               {isMemberPosCartItem(row) && (
                                 <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-[#240707] text-amber-300 text-[10px] font-bold">
                                   ไม่นับเข้า POS ร้าน &amp; Quest
@@ -1044,6 +1060,71 @@ export const ShopView: React.FC<ShopViewProps> = ({
                 </div>
               </div>
 
+              {/* Kitchen Dish Quantity Summary across Active Bills */}
+              {activeKitchenBills.length > 0 && kitchenDishSummary.rows.length > 0 && (
+                <div className="bg-[#fffdf8] rounded-3xl border-2 border-amber-400/75 p-4 sm:p-5 shadow-xs space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200/80 pb-3">
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-9 h-9 rounded-xl bg-red-800 text-amber-300 border border-amber-400/50 flex items-center justify-center shrink-0">
+                        <Utensils className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <h4 className="text-sm sm:text-base font-extrabold text-red-950">
+                          สรุปรายการอาหารที่ต้องทำในครัว (รวมทุกบิล)
+                        </h4>
+                        <p className="text-[11px] text-stone-500">
+                          รวมจำนวนจากเมนูเดี่ยวและเมนู Set ทั้งหมด เพื่อเตรียมวัตถุดิบและทำอาหารพร้อมกัน
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-xs font-extrabold tabular-nums">
+                      <span className="px-3 py-1 rounded-full bg-red-100 border border-red-300 text-red-900">
+                        รอทำอีก {kitchenDishSummary.totalPendingPortions.toLocaleString('th-TH')} รายการ
+                      </span>
+                      <span className="px-3 py-1 rounded-full bg-amber-100 border border-amber-300 text-amber-950">
+                        รวมทั้งหมด {kitchenDishSummary.totalAllPortions.toLocaleString('th-TH')} รายการ
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5">
+                    {kitchenDishSummary.rows.map((dish) => {
+                      const hasPending = dish.pendingQty > 0;
+                      return (
+                        <div
+                          key={dish.name}
+                          className={`rounded-2xl border px-3.5 py-2.5 flex items-center justify-between gap-3 ${
+                            hasPending
+                              ? 'bg-amber-50/75 border-amber-300'
+                              : 'bg-emerald-50/70 border-emerald-200 opacity-85'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs sm:text-sm font-extrabold text-red-950 truncate">
+                              {dish.name}
+                            </p>
+                            <p className="text-[10px] font-bold text-stone-500 tabular-nums">
+                              จาก {dish.billCount} บิล · รวม {dish.totalQty.toLocaleString('th-TH')}
+                            </p>
+                          </div>
+                          <div className="text-right shrink-0">
+                            {hasPending ? (
+                              <span className="inline-block px-2.5 py-1 rounded-xl bg-red-800 text-amber-200 border border-amber-400/40 text-xs font-extrabold tabular-nums">
+                                ต้องทำ ×{dish.pendingQty.toLocaleString('th-TH')}
+                              </span>
+                            ) : (
+                              <span className="inline-block px-2.5 py-1 rounded-xl bg-emerald-100 text-emerald-800 border border-emerald-300 text-[11px] font-extrabold">
+                                ✓ ทำครบแล้ว
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
                 {activeKitchenBills.length === 0 ? (
                   <div className="col-span-full bg-[#fffdf8]/95 rounded-3xl border border-dashed border-amber-400 p-12 text-center text-base font-bold text-stone-500">
@@ -1055,6 +1136,10 @@ export const ShopView: React.FC<ShopViewProps> = ({
                     const doneChecks = (ord.checklist || []).filter(
                       (c) => c.done
                     ).length;
+                    const totalBillPortions = (ord.checklist || []).reduce(
+                      (sum, c) => sum + parseChecklistLabel(c.label).qty,
+                      0
+                    );
                     const isCooked = ord.status === 'cooked';
                     const isServed = ord.status === 'served';
 
@@ -1083,6 +1168,9 @@ export const ShopView: React.FC<ShopViewProps> = ({
                               <h4 className="text-xl font-extrabold text-red-950 mt-1.5 truncate">
                                 {ord.customerName}
                               </h4>
+                              <p className="text-[11px] font-bold text-amber-800 mt-0.5 tabular-nums">
+                                อาหารในบิล: {totalChecks} ชนิด · รวม {totalBillPortions.toLocaleString('th-TH')} รายการ
+                              </p>
                             </div>
 
                             <div className="flex flex-col items-end gap-1.5 shrink-0">
@@ -1101,7 +1189,12 @@ export const ShopView: React.FC<ShopViewProps> = ({
                                     ? `ทำอาหารเสร็จแล้ว (${doneChecks}/${totalChecks})`
                                     : `กำลังทำ (${doneChecks}/${totalChecks})`}
                               </span>
-                              <div className="flex items-center gap-1.5">
+                              <div className="flex flex-wrap items-center justify-end gap-1.5">
+                                {ord.pendingDelete && (
+                                  <span className="px-2.5 py-1 rounded-lg bg-rose-100 border border-rose-300 text-rose-800 text-[11px] font-extrabold">
+                                    รออนุมัติลบบิล ({ord.deleteRequestedBy || 'พนักงาน'})
+                                  </span>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => onOpenKitchenEditModal(ord)}
@@ -1117,7 +1210,7 @@ export const ShopView: React.FC<ShopViewProps> = ({
                                   title="ลบบิลออเดอร์"
                                 >
                                   <Trash2 className="w-3 h-3" />
-                                  <span>ลบบิล</span>
+                                  <span>{ord.pendingDelete ? 'อนุมัติ/ลบบิล' : 'ลบบิล'}</span>
                                 </button>
                               </div>
                             </div>

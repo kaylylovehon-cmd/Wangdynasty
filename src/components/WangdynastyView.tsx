@@ -6,7 +6,9 @@ import {
   CheckSquare,
   ChevronRight,
   Clock,
+  Coins,
   Eye,
+  Gift,
   RefreshCw,
   RotateCcw,
   Save,
@@ -16,11 +18,17 @@ import {
   SlidersHorizontal,
   Trash2,
   TrendingUp,
+  Trophy,
   UserCheck,
   Wallet,
   Wrench,
   X,
 } from 'lucide-react';
+import {
+  GoldTaelsTabContent,
+  CustomerAccumulationTabContent,
+  CustomerRedemptionsTabContent,
+} from './WangdynastyGoldCustomerTabs';
 import {
   LS_CUSTOMS_CATALOG,
   calculateWeeklyBaseSalary,
@@ -32,11 +40,17 @@ import {
 } from '../data/catalogs';
 import type {
   AttendanceLog,
+  GoldTaelConfig,
+  GoldTaelRedemption,
+  GoldTaelResetLog,
+  GoldTaelRewardItem,
+  Member,
   PayoutCancelLog,
   PayrollCalculationSummary,
   RolePaymentCalcMode,
   RolePaymentRule,
   SalaryRecord,
+  ShopOrder,
   StaffUser,
   WangdynastyTab,
 } from '../types';
@@ -67,10 +81,41 @@ interface WangdynastyViewProps {
   attendanceLogs: AttendanceLog[];
   payoutCancelLogs: PayoutCancelLog[];
   lsInventoryBalances: Record<string, number>;
+  goldTaelConfig: GoldTaelConfig;
+  goldTaelRedemptions: GoldTaelRedemption[];
+  goldTaelResetLogs: GoldTaelResetLog[];
+  members: Member[];
+  shopOrders: ShopOrder[];
   isFullAdmin: boolean;
   onSwitchTab: (tab: WangdynastyTab) => void;
   onSetPayoutStatusFilter: (filter: 'all' | 'paid' | 'unpaid') => void;
   onSaveRolePaymentRules: (nextRules: RolePaymentRule[]) => Promise<boolean>;
+  onSaveGoldTaelConfig: (nextConfig: GoldTaelConfig) => Promise<boolean>;
+  onConfirmMonthlyGoldTaelReset: (payload: {
+    cycleMonthKey: string;
+    cycleMonthLabel: string;
+    affectedMembers: number;
+    clearedTaels: number;
+    note?: string;
+  }) => Promise<boolean>;
+  onRedeemGoldTaelReward: (payload: {
+    member: Member;
+    reward: GoldTaelRewardItem;
+    note?: string;
+  }) => Promise<boolean>;
+  onToggleRedemptionFulfilled: (
+    redemptionId: number,
+    nextFulfilled: boolean
+  ) => Promise<void>;
+  onDeleteGoldTaelRedemption: (redemptionId: number) => Promise<void>;
+  onDeleteCustomerAccumulationRange: (payload: {
+    startDate: string;
+    endDate: string;
+    storeId: string;
+    memberId: number | 'all';
+    orderIds?: number[];
+    includeRedemptions?: boolean;
+  }) => Promise<boolean>;
   onCalculateSalaryNow: (
     startDate: string,
     endDate: string,
@@ -111,10 +156,21 @@ export const WangdynastyView: React.FC<WangdynastyViewProps> = ({
   attendanceLogs,
   payoutCancelLogs,
   lsInventoryBalances,
+  goldTaelConfig,
+  goldTaelRedemptions,
+  goldTaelResetLogs,
+  members,
+  shopOrders,
   isFullAdmin,
   onSwitchTab,
   onSetPayoutStatusFilter,
   onSaveRolePaymentRules,
+  onSaveGoldTaelConfig,
+  onConfirmMonthlyGoldTaelReset,
+  onRedeemGoldTaelReward,
+  onToggleRedemptionFulfilled,
+  onDeleteGoldTaelRedemption,
+  onDeleteCustomerAccumulationRange,
   onCalculateSalaryNow,
   onAddManualWeeklySalary,
   onUpdateSalaryRecordHours,
@@ -1013,6 +1069,88 @@ export const WangdynastyView: React.FC<WangdynastyViewProps> = ({
                   </div>
                 </button>
               )}
+
+              {isFullAdmin && (
+                <button
+                  type="button"
+                  onClick={() => onSwitchTab('gold_taels')}
+                  className={`w-full px-4 py-3.5 rounded-2xl text-sm font-extrabold transition-all cursor-pointer flex items-center justify-between gap-2 text-left ${
+                    activeTab === 'gold_taels'
+                      ? 'bg-red-800 text-amber-100 border border-amber-400/50 shadow-sm'
+                      : 'text-red-950 hover:bg-red-50'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Coins
+                      className={`w-5 h-5 ${
+                        activeTab === 'gold_taels' ? 'text-amber-300' : 'text-amber-600'
+                      }`}
+                    />
+                    <span>6. สะสมตำลึงทอง</span>
+                  </span>
+                  <ChevronRight className="w-4 h-4 opacity-60 hidden lg:block" />
+                </button>
+              )}
+
+              {isFullAdmin && (
+                <button
+                  type="button"
+                  onClick={() => onSwitchTab('customer_accumulation')}
+                  className={`w-full px-4 py-3.5 rounded-2xl text-sm font-extrabold transition-all cursor-pointer flex items-center justify-between gap-2 text-left ${
+                    activeTab === 'customer_accumulation'
+                      ? 'bg-red-800 text-amber-100 border border-amber-400/50 shadow-sm'
+                      : 'text-red-950 hover:bg-red-50'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Trophy
+                      className={`w-5 h-5 ${
+                        activeTab === 'customer_accumulation'
+                          ? 'text-amber-300'
+                          : 'text-red-700'
+                      }`}
+                    />
+                    <span>7. ยอดสะสมลูกค้า</span>
+                  </span>
+                  <ChevronRight className="w-4 h-4 opacity-60 hidden lg:block" />
+                </button>
+              )}
+
+              {isFullAdmin && (() => {
+                const pendingRedemptionsCount = (goldTaelRedemptions || []).filter(
+                  (r) => !r.isFulfilled
+                ).length;
+                return (
+                  <button
+                    type="button"
+                    onClick={() => onSwitchTab('reward_redemptions')}
+                    className={`w-full px-4 py-3.5 rounded-2xl text-sm font-extrabold transition-all cursor-pointer flex items-center justify-between gap-2 text-left ${
+                      activeTab === 'reward_redemptions'
+                        ? 'bg-red-800 text-amber-100 border border-amber-400/50 shadow-sm'
+                        : 'text-red-950 hover:bg-red-50'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Gift
+                        className={`w-5 h-5 ${
+                          activeTab === 'reward_redemptions'
+                            ? 'text-amber-300'
+                            : 'text-red-700'
+                        }`}
+                      />
+                      <span>8. ลูกค้าแลกของรางวัล</span>
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {pendingRedemptionsCount > 0 && (
+                        <span className="px-2 py-0.5 rounded-full bg-amber-400 text-red-950 text-[10px] font-extrabold tabular-nums">
+                          รอรับ {pendingRedemptionsCount}
+                        </span>
+                      )}
+                      <ChevronRight className="w-4 h-4 opacity-60 hidden lg:block" />
+                    </div>
+                  </button>
+                );
+              })()}
             </div>
           </aside>
 
@@ -2481,6 +2619,46 @@ export const WangdynastyView: React.FC<WangdynastyViewProps> = ({
                   </div>
                 </div>
               </div>
+            )}
+
+            {/* ==================== TAB 6: สะสมตำลึงทอง (Supreme Admin Only Config) ==================== */}
+            {activeTab === 'gold_taels' && isFullAdmin && (
+              <GoldTaelsTabContent
+                isSupremeAdmin={isFullAdmin}
+                goldTaelConfig={goldTaelConfig}
+                goldTaelRedemptions={goldTaelRedemptions}
+                goldTaelResetLogs={goldTaelResetLogs}
+                members={members}
+                shopOrders={shopOrders}
+                onSaveGoldTaelConfig={onSaveGoldTaelConfig}
+                onConfirmMonthlyGoldTaelReset={onConfirmMonthlyGoldTaelReset}
+                onRedeemGoldTaelReward={onRedeemGoldTaelReward}
+                onDeleteGoldTaelRedemption={onDeleteGoldTaelRedemption}
+              />
+            )}
+
+            {/* ==================== TAB 7: ยอดสะสมลูกค้า (Member POS Accumulation) ==================== */}
+            {activeTab === 'customer_accumulation' && isFullAdmin && (
+              <CustomerAccumulationTabContent
+                isFullAdmin={isFullAdmin}
+                members={members}
+                shopOrders={shopOrders}
+                goldTaelConfig={goldTaelConfig}
+                goldTaelRedemptions={goldTaelRedemptions}
+                onDeleteCustomerAccumulationRange={onDeleteCustomerAccumulationRange}
+              />
+            )}
+
+            {/* ==================== TAB 8: ลูกค้าแลกของรางวัล (Redemption History & Delivery Status) ==================== */}
+            {activeTab === 'reward_redemptions' && isFullAdmin && (
+              <CustomerRedemptionsTabContent
+                isFullAdmin={isFullAdmin}
+                goldTaelRedemptions={goldTaelRedemptions}
+                goldTaelConfig={goldTaelConfig}
+                members={members}
+                onToggleRedemptionFulfilled={onToggleRedemptionFulfilled}
+                onDeleteGoldTaelRedemption={onDeleteGoldTaelRedemption}
+              />
             )}
           </div>
         </div>

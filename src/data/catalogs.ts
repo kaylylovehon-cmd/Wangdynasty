@@ -1,4 +1,6 @@
 import type {
+  GoldTaelConfig,
+  GoldTaelRewardItem,
   MemberTierDef,
   MenuItem,
   QuestDateScope,
@@ -786,6 +788,155 @@ export function mergeQuestConfigs(
   return STOCK_STORES.map(
     (s) => savedMap.get(s.id) || buildDefaultQuestConfigForStore(s)
   );
+}
+
+export function getDefaultGoldTaelRewards(): GoldTaelRewardItem[] {
+  return [
+    {
+      id: 'reward_discount_500',
+      name: 'คูปองเงินสด / ส่วนลดพิเศษ',
+      taelsRequired: 5,
+      stockQty: 10,
+      imageUrl: '',
+      description: 'ใช้แลกสิทธิพิเศษหน้าร้านเครือ Wangdynasty',
+      enabled: true,
+      updatedAtIso: '',
+    },
+    {
+      id: 'reward_premium_set',
+      name: 'เซ็ตอาหารเครื่องดื่มพรีเมียมฟรี',
+      taelsRequired: 15,
+      stockQty: 10,
+      imageUrl: '',
+      description: 'เลือกรับเซ็ตเมนูพิเศษได้ 1 เซ็ตที่หน้าร้าน',
+      enabled: true,
+      updatedAtIso: '',
+    },
+    {
+      id: 'reward_vip_gift',
+      name: 'ของรางวัลระดับ VIP ประจำเดือน',
+      taelsRequired: 30,
+      stockQty: 5,
+      imageUrl: '',
+      description: 'ของสมนาคุณพิเศษสำหรับสมาชิกที่สะสมครบตามกำหนด',
+      enabled: true,
+      updatedAtIso: '',
+    },
+  ];
+}
+
+export function isSafeHttpUrl(rawUrl: unknown): boolean {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed || trimmed.length > 500) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+export function sanitizePosterUrls(rawList: unknown): string[] {
+  if (!Array.isArray(rawList)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of rawList) {
+    const clean = String(item || '').trim().slice(0, 500);
+    if (!clean || !isSafeHttpUrl(clean) || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+    if (out.length >= 10) break;
+  }
+  return out;
+}
+
+export function isValidFourDigitPin(rawPin: unknown): boolean {
+  return /^\d{4}$/.test(String(rawPin || '').trim());
+}
+
+export function getDefaultGoldTaelConfig(): GoldTaelConfig {
+  return {
+    bahtPerTael: 1000,
+    rewards: getDefaultGoldTaelRewards(),
+    posterUrls: [],
+    activeCycleStartIso: '',
+    lastResetMonthKey: '',
+    lastResetBy: '',
+    lastResetAtIso: '',
+    updatedBy: '',
+    updatedAtIso: '',
+  };
+}
+
+export function sanitizeGoldTaelReward(
+  raw: Partial<GoldTaelRewardItem>,
+  fallbackIdx = 0
+): GoldTaelRewardItem {
+  const cleanId =
+    String(raw.id || `reward_${Date.now()}_${fallbackIdx}`)
+      .trim()
+      .replace(/[^a-zA-Z0-9_\-]/g, '_')
+      .slice(0, 64) || `reward_${fallbackIdx}`;
+  const cleanName =
+    String(raw.name || '').trim().slice(0, 120) || 'ของรางวัลพิเศษ';
+  const reqNum = Number(raw.taelsRequired);
+  const safeTaels =
+    Number.isFinite(reqNum) && reqNum >= 1
+      ? Math.min(1000000, Math.round(reqNum))
+      : 1;
+  let safeStockQty: number | null = null;
+  if (
+    raw.stockQty !== undefined &&
+    raw.stockQty !== null &&
+    String(raw.stockQty) !== ''
+  ) {
+    const stockNum = Number(raw.stockQty);
+    if (Number.isFinite(stockNum)) {
+      safeStockQty = Math.max(0, Math.min(1000000, Math.round(stockNum)));
+    }
+  }
+  const rawImg = String(raw.imageUrl || '').trim().slice(0, 500);
+  const safeImageUrl = rawImg && isSafeHttpUrl(rawImg) ? rawImg : '';
+
+  return {
+    id: cleanId,
+    name: cleanName,
+    taelsRequired: safeTaels,
+    stockQty: safeStockQty,
+    imageUrl: safeImageUrl,
+    description: String(raw.description || '').trim().slice(0, 200),
+    enabled: typeof raw.enabled === 'boolean' ? raw.enabled : true,
+    updatedAtIso: String(raw.updatedAtIso || '').slice(0, 64),
+  };
+}
+
+export function sanitizeGoldTaelConfig(
+  raw?: Partial<GoldTaelConfig> | null
+): GoldTaelConfig {
+  const fallback = getDefaultGoldTaelConfig();
+  if (!raw || typeof raw !== 'object') return fallback;
+  const rateNum = Number(raw.bahtPerTael);
+  const safeBahtPerTael =
+    Number.isFinite(rateNum) && rateNum >= 1
+      ? Math.min(100000000, Math.round(rateNum))
+      : fallback.bahtPerTael;
+  const rewards = Array.isArray(raw.rewards)
+    ? raw.rewards
+        .slice(0, 50)
+        .map((r, idx) => sanitizeGoldTaelReward(r || {}, idx))
+    : fallback.rewards;
+  const posterUrls = sanitizePosterUrls(raw.posterUrls);
+  return {
+    bahtPerTael: safeBahtPerTael,
+    rewards,
+    posterUrls,
+    activeCycleStartIso: String(raw.activeCycleStartIso || '').trim().slice(0, 64),
+    lastResetMonthKey: String(raw.lastResetMonthKey || '').trim().slice(0, 20),
+    lastResetBy: String(raw.lastResetBy || '').trim().slice(0, 120),
+    lastResetAtIso: String(raw.lastResetAtIso || '').trim().slice(0, 64),
+    updatedBy: String(raw.updatedBy || '').trim().slice(0, 120),
+    updatedAtIso: String(raw.updatedAtIso || '').trim().slice(0, 64),
+  };
 }
 
 export const STOCK_CATALOG: StockItem[] = [

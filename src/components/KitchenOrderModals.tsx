@@ -171,19 +171,25 @@ export const KitchenEditOrderModal: React.FC<{
   };
 
   const addSetToBill = (s: TropicalSetMenu) => {
-    setItems((prev) => [
-      ...prev,
-      {
-        uid: Date.now() + Math.floor(Math.random() * 10000),
-        menuId: s.id,
-        name: `${s.code} - ${s.name}`,
-        image: 'https://i.postimg.cc/MZhryJfC/image.png',
-        qty: 1,
-        unitPrice: Math.max(0, Number(s.price || 0)),
-        isSet: true,
-        subItems: structuredClone(s.items || []),
-      },
-    ]);
+    setItems((prev) => {
+      const idx = prev.findIndex((c) => c.isSet && c.menuId === s.id);
+      if (idx >= 0) {
+        return prev.map((c, i) => (i === idx ? { ...c, qty: c.qty + 1 } : c));
+      }
+      return [
+        ...prev,
+        {
+          uid: Date.now() + Math.floor(Math.random() * 10000),
+          menuId: s.id,
+          name: `${s.code} - ${s.name}`,
+          image: 'https://i.postimg.cc/MZhryJfC/image.png',
+          qty: 1,
+          unitPrice: Math.max(0, Number(s.price || 0)),
+          isSet: true,
+          subItems: structuredClone(s.items || []),
+        },
+      ];
+    });
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -699,9 +705,10 @@ export const KitchenEditOrderModal: React.FC<{
 export const KitchenDeleteOrderModal: React.FC<{
   open: boolean;
   order: ShopOrder | null;
+  isFullAdmin: boolean;
   onClose: () => void;
   onConfirmDelete: (orderId: number) => void;
-}> = ({ open, order, onClose, onConfirmDelete }) => {
+}> = ({ open, order, isFullAdmin, onClose, onConfirmDelete }) => {
   if (!open || !order) return null;
 
   return (
@@ -714,10 +721,14 @@ export const KitchenDeleteOrderModal: React.FC<{
             </div>
             <div>
               <h3 className="text-base font-extrabold text-red-950">
-                ยืนยันการลบบิลออเดอร์ในครัว
+                {isFullAdmin
+                  ? 'ยืนยันการลบบิลออเดอร์ในครัว'
+                  : 'แจ้งขอลบบิลออเดอร์ POS (ส่งให้ Admin)'}
               </h3>
               <p className="text-xs text-stone-500">
-                ออเดอร์นี้จะถูกลบออกจากคิวครัวและระบบ POS ทันที
+                {isFullAdmin
+                  ? 'ออเดอร์นี้จะถูกลบออกจากคิวครัวและระบบ POS ทันที'
+                  : 'ระบบจะส่งแจ้งเตือนไปยังกระดิ่ง Admin เพื่ออนุมัติลบบิลนี้'}
               </p>
             </div>
           </div>
@@ -764,7 +775,7 @@ export const KitchenDeleteOrderModal: React.FC<{
             onClick={() => onConfirmDelete(order.id)}
             className="px-5 py-2.5 rounded-xl bg-red-700 hover:bg-red-800 text-amber-100 border border-amber-400/50 text-xs font-extrabold cursor-pointer"
           >
-            ยืนยันลบบิล
+            {isFullAdmin ? 'ยืนยันลบบิล' : 'ส่งคำขอลบบิลให้ Admin'}
           </button>
         </div>
       </div>

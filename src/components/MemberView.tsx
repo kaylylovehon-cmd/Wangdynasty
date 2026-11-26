@@ -1,29 +1,45 @@
 import React, { useState } from 'react';
-import { Crown, Search, Trash2 } from 'lucide-react';
+import {
+  Check,
+  Crown,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Pencil,
+  RotateCcw,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react';
 import {
   MEMBER_TIERS,
   formatThaiDateShort,
   getMemberDaysRemaining,
+  isValidFourDigitPin,
 } from '../data/catalogs';
 import type { Member, MemberStatusFilter } from '../types';
 
 interface MemberViewProps {
   members: Member[];
   statusFilter: MemberStatusFilter;
+  isFullAdmin: boolean;
   onSetStatusFilter: (status: MemberStatusFilter) => void;
   onRegisterMember: (name: string, phone: string, useWangpass: boolean) => void;
   onRenewMember: (memberId: number) => void;
   onUpgradeWangpass: (memberId: number) => void;
+  onUpdateMemberPin: (memberId: number, newPin: string) => Promise<boolean>;
   onDeleteMember: (memberId: number) => void;
 }
 
 export const MemberView: React.FC<MemberViewProps> = ({
   members,
   statusFilter,
+  isFullAdmin,
   onSetStatusFilter,
   onRegisterMember,
   onRenewMember,
   onUpgradeWangpass,
+  onUpdateMemberPin,
   onDeleteMember,
 }) => {
   const [newName, setNewName] = useState('');
@@ -33,6 +49,13 @@ export const MemberView: React.FC<MemberViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [tierFilter, setTierFilter] = useState('all');
   const [sortMode, setSortMode] = useState('expiring_soon');
+
+  // Admin-only PIN visibility & edit state
+  const [revealedPinIds, setRevealedPinIds] = useState<Record<number, boolean>>({});
+  const [editingPinMemberId, setEditingPinMemberId] = useState<number | null>(null);
+  const [editingPinValue, setEditingPinValue] = useState('');
+  const [editingPinError, setEditingPinError] = useState('');
+  const [savingPin, setSavingPin] = useState(false);
 
   const allMembers = members || [];
   const activeCount = allMembers.filter(
@@ -72,6 +95,48 @@ export const MemberView: React.FC<MemberViewProps> = ({
     setNewName('');
     setNewPhone('');
     setUseWangpass(false);
+  };
+
+  const handleStartEditPin = (m: Member) => {
+    if (!isFullAdmin) return;
+    setEditingPinMemberId(m.id);
+    setEditingPinValue(isValidFourDigitPin(m.pin) ? String(m.pin) : '');
+    setEditingPinError('');
+  };
+
+  const handleSavePin = async (memberId: number) => {
+    if (!isFullAdmin || savingPin) return;
+    const clean = editingPinValue.trim();
+    if (!isValidFourDigitPin(clean)) {
+      setEditingPinError('กรุณากรอก PIN ตัวเลข 4 หลัก');
+      return;
+    }
+    setSavingPin(true);
+    try {
+      const ok = await onUpdateMemberPin(memberId, clean);
+      if (ok) {
+        setEditingPinMemberId(null);
+        setEditingPinValue('');
+        setEditingPinError('');
+      }
+    } finally {
+      setSavingPin(false);
+    }
+  };
+
+  const handleResetPinToEmpty = async (memberId: number) => {
+    if (!isFullAdmin || savingPin) return;
+    setSavingPin(true);
+    try {
+      const ok = await onUpdateMemberPin(memberId, '');
+      if (ok) {
+        setEditingPinMemberId(null);
+        setEditingPinValue('');
+        setEditingPinError('');
+      }
+    } finally {
+      setSavingPin(false);
+    }
   };
 
   return (
@@ -244,56 +309,176 @@ export const MemberView: React.FC<MemberViewProps> = ({
                 const daysLeft = getMemberDaysRemaining(m.expiresAt);
                 const isExpired = daysLeft < 0;
                 const isExpiringSoon = daysLeft >= 0 && daysLeft <= 7;
+                const hasPin = isValidFourDigitPin(m.pin);
+                const isRevealed = Boolean(revealedPinIds[m.id]);
+                const isEditingThisPin = editingPinMemberId === m.id;
 
                 return (
                   <div
                     key={m.id}
                     className={`rounded-2xl border p-4 flex flex-col justify-between gap-4 shadow-sm ${tierObj.cardDarkBg}`}
                   >
-                    <div className="flex items-start gap-3">
-                      <div
-                        className={`w-11 h-11 rounded-full border font-extrabold text-base flex items-center justify-center shrink-0 ${tierObj.avatarDarkBg}`}
-                      >
-                        {(m.name || '?').charAt(0).toUpperCase()}
+                    <div className="space-y-3">
+                      <div className="flex items-start gap-3">
+                        <div
+                          className={`w-11 h-11 rounded-full border font-extrabold text-base flex items-center justify-center shrink-0 ${tierObj.avatarDarkBg}`}
+                        >
+                          {(m.name || '?').charAt(0).toUpperCase()}
+                        </div>
+                        <div className="min-w-0 space-y-1.5 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <h4
+                              className={`px-2.5 py-0.5 rounded-lg font-extrabold text-sm truncate max-w-full ${tierObj.nameBg}`}
+                            >
+                              {m.name}
+                            </h4>
+                            <span
+                              className={`px-2 py-0.5 rounded-md border text-[10px] font-extrabold ${tierObj.badgeBg}`}
+                            >
+                              {tierObj.id} {tierObj.discount}%
+                            </span>
+                          </div>
+                          <div className={`text-[11px] ${tierObj.subTextDark}`}>
+                            {m.phone || '—'}{' '}
+                            <span className="px-1.5 py-0.5 rounded bg-black/40 text-white/90 ml-1">
+                              {m.code}
+                            </span>
+                          </div>
+                          <div>
+                            {isExpired ? (
+                              <div className="inline-block px-3 py-1 rounded-full bg-rose-200 text-rose-950 text-[11px] font-extrabold">
+                                หมดอายุแล้ว {Math.abs(daysLeft)} วัน · หมดเมื่อ{' '}
+                                {formatThaiDateShort(m.expiresAt)}
+                              </div>
+                            ) : isExpiringSoon ? (
+                              <div className="inline-block px-3 py-1 rounded-full bg-amber-300 text-amber-950 text-[11px] font-extrabold">
+                                ⚠️ ใกล้หมดอายุ {daysLeft} วัน · หมดเมื่อ{' '}
+                                {formatThaiDateShort(m.expiresAt)}
+                              </div>
+                            ) : (
+                              <div className="inline-block px-3 py-1 rounded-full bg-emerald-400/20 text-emerald-200 border border-emerald-400/30 text-[11px] font-bold">
+                                เหลืออีก {daysLeft} วัน · หมดเมื่อ{' '}
+                                {formatThaiDateShort(m.expiresAt)}
+                              </div>
+                            )}
+                          </div>
+                        </div>
                       </div>
-                      <div className="min-w-0 space-y-1.5 flex-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <h4
-                            className={`px-2.5 py-0.5 rounded-lg font-extrabold text-sm truncate max-w-full ${tierObj.nameBg}`}
-                          >
-                            {m.name}
-                          </h4>
-                          <span
-                            className={`px-2 py-0.5 rounded-md border text-[10px] font-extrabold ${tierObj.badgeBg}`}
-                          >
-                            {tierObj.id} {tierObj.discount}%
-                          </span>
-                        </div>
-                        <div className={`text-[11px] ${tierObj.subTextDark}`}>
-                          {m.phone || '—'}{' '}
-                          <span className="px-1.5 py-0.5 rounded bg-black/40 text-white/90 ml-1">
-                            {m.code}
-                          </span>
-                        </div>
-                        <div>
-                          {isExpired ? (
-                            <div className="inline-block px-3 py-1 rounded-full bg-rose-200 text-rose-950 text-[11px] font-extrabold">
-                              หมดอายุแล้ว {Math.abs(daysLeft)} วัน · หมดเมื่อ{' '}
-                              {formatThaiDateShort(m.expiresAt)}
-                            </div>
-                          ) : isExpiringSoon ? (
-                            <div className="inline-block px-3 py-1 rounded-full bg-amber-300 text-amber-950 text-[11px] font-extrabold">
-                              ⚠️ ใกล้หมดอายุ {daysLeft} วัน · หมดเมื่อ{' '}
-                              {formatThaiDateShort(m.expiresAt)}
-                            </div>
-                          ) : (
-                            <div className="inline-block px-3 py-1 rounded-full bg-emerald-400/20 text-emerald-200 border border-emerald-400/30 text-[11px] font-bold">
-                              เหลืออีก {daysLeft} วัน · หมดเมื่อ{' '}
-                              {formatThaiDateShort(m.expiresAt)}
+
+                      {/* Admin-only Customer PIN View & Edit Box */}
+                      {isFullAdmin && (
+                        <div className="rounded-xl bg-black/35 border border-amber-400/30 p-2.5 space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-extrabold text-amber-200 flex items-center gap-1">
+                              <KeyRound className="w-3.5 h-3.5 text-amber-300" />
+                              <span>PIN ลูกค้า (Admin):</span>
+                            </span>
+                            {!isEditingThisPin && (
+                              <div className="flex items-center gap-1.5">
+                                <span
+                                  className={`px-2 py-0.5 rounded-md text-[11px] font-extrabold tabular-nums ${
+                                    hasPin
+                                      ? 'bg-amber-400/20 text-amber-200 border border-amber-400/40'
+                                      : 'bg-white/10 text-stone-300'
+                                  }`}
+                                >
+                                  {hasPin
+                                    ? isRevealed
+                                      ? m.pin
+                                      : '••••'
+                                    : 'ยังไม่ตั้ง PIN'}
+                                </span>
+                                {hasPin && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setRevealedPinIds((prev) => ({
+                                        ...prev,
+                                        [m.id]: !prev[m.id],
+                                      }))
+                                    }
+                                    className="p-1 rounded-md bg-white/10 hover:bg-white/20 text-amber-200 cursor-pointer"
+                                    title={isRevealed ? 'ซ่อน PIN' : 'ดู PIN'}
+                                  >
+                                    {isRevealed ? (
+                                      <EyeOff className="w-3.5 h-3.5" />
+                                    ) : (
+                                      <Eye className="w-3.5 h-3.5" />
+                                    )}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => handleStartEditPin(m)}
+                                  className="p-1 rounded-md bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 cursor-pointer"
+                                  title="แก้ไขรหัส PIN"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            )}
+                          </div>
+
+                          {isEditingThisPin && (
+                            <div className="space-y-1.5 pt-1 border-t border-white/10">
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  inputMode="numeric"
+                                  maxLength={4}
+                                  value={editingPinValue}
+                                  onChange={(e) => {
+                                    setEditingPinValue(
+                                      e.target.value.replace(/\D/g, '').slice(0, 4)
+                                    );
+                                    if (editingPinError) setEditingPinError('');
+                                  }}
+                                  placeholder="PIN 4 หลัก"
+                                  className="w-24 rounded-lg border border-amber-400/60 bg-[#180404] px-2.5 py-1 text-center text-xs font-extrabold tracking-widest text-amber-100 focus:outline-none"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={savingPin}
+                                  onClick={() => void handleSavePin(m.id)}
+                                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                                  title="บันทึก PIN"
+                                >
+                                  <Check className="w-3 h-3" />
+                                  <span>บันทึก</span>
+                                </button>
+                                {hasPin && (
+                                  <button
+                                    type="button"
+                                    disabled={savingPin}
+                                    onClick={() => void handleResetPinToEmpty(m.id)}
+                                    className="px-2 py-1 rounded-lg bg-amber-500/25 hover:bg-amber-500/40 text-amber-200 text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                    title="ล้างรหัสเพื่อให้ลูกค้าตั้งใหม่เอง"
+                                  >
+                                    <RotateCcw className="w-3 h-3" />
+                                    <span>ล้าง</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingPinMemberId(null);
+                                    setEditingPinError('');
+                                  }}
+                                  className="p-1 rounded-lg bg-white/10 hover:bg-white/20 text-stone-300 cursor-pointer"
+                                  title="ยกเลิก"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </div>
+                              {editingPinError && (
+                                <p className="text-[10px] font-bold text-rose-300">
+                                  {editingPinError}
+                                </p>
+                              )}
                             </div>
                           )}
                         </div>
-                      </div>
+                      )}
                     </div>
 
                     <div className="pt-3 border-t border-white/10 flex items-center gap-2">
@@ -333,3 +518,4 @@ export const MemberView: React.FC<MemberViewProps> = ({
     </section>
   );
 };
+

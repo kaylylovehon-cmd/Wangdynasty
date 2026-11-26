@@ -12,6 +12,7 @@
         "weeklyShareRules": { "type": "array", "description": "Editable weekly profit-sharing split rules and recipient lists per store" },
         "rolePaymentRules": { "type": "array", "description": "Configurable salary payment rules (min/max salary, min hours, base rate, hourly rate, calc mode) per job role" },
         "questConfigs": { "type": "array", "description": "Per-store POS quest visibility toggle, target revenue amount, and date range configuration" },
+        "goldTaelConfig": { "type": "object", "description": "Gold Tael accumulation conversion rate (bahtPerTael), rewards catalog (with stockQty & imageUrl), posterUrls, and monthly reset cycle metadata" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["workspaceId", "roles", "lsInventoryBalances", "updatedAt"]
@@ -189,6 +190,12 @@
         "createdTime": { "type": "string", "maxLength": 40 },
         "paidAt": { "type": "string", "maxLength": 64 },
         "staffName": { "type": "string", "maxLength": 120 },
+        "pendingDelete": { "type": "boolean" },
+        "deleteRequestedBy": { "type": "string", "maxLength": 120 },
+        "deleteRequestedAt": { "type": "string", "maxLength": 64 },
+        "accumulationDeleted": { "type": "boolean" },
+        "accumulationDeletedBy": { "type": "string", "maxLength": 120 },
+        "accumulationDeletedAt": { "type": "string", "maxLength": 64 },
         "actorUid": { "type": "string", "maxLength": 128 },
         "serverCreatedAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -307,6 +314,7 @@
         "phone": { "type": "string", "maxLength": 60 },
         "tier": { "type": "string", "enum": ["VVIP", "SILVER", "GOLD", "RED", "BLACK"] },
         "expiresAt": { "type": "string", "maxLength": 64 },
+        "pin": { "type": "string", "maxLength": 20 },
         "actorUid": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -388,6 +396,116 @@
         "actorUid",
         "createdAt"
       ]
+    },
+    "GoldTaelRedemption": {
+      "title": "GoldTaelRedemption",
+      "description": "Record of a Member redeeming earned Gold Taels for a reward.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 64 },
+        "id": { "type": "number" },
+        "memberId": { "type": "number" },
+        "memberName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "memberCode": { "type": "string", "maxLength": 40 },
+        "rewardId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "rewardName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "taelsSpent": { "type": "number" },
+        "redeemedBy": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "redeemedAt": { "type": "string", "maxLength": 80 },
+        "redeemedAtIso": { "type": "string", "maxLength": 64 },
+        "note": { "type": "string", "maxLength": 200 },
+        "isFulfilled": { "type": "boolean" },
+        "fulfilledBy": { "type": "string", "maxLength": 120 },
+        "fulfilledAt": { "type": "string", "maxLength": 80 },
+        "fulfilledAtIso": { "type": "string", "maxLength": 64 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "workspaceId",
+        "id",
+        "memberId",
+        "memberName",
+        "memberCode",
+        "rewardId",
+        "rewardName",
+        "taelsSpent",
+        "redeemedBy",
+        "redeemedAt",
+        "actorUid",
+        "createdAt"
+      ]
+    },
+    "GoldTaelResetLog": {
+      "title": "GoldTaelResetLog",
+      "description": "Audit log of monthly Gold Tael reset confirmations approved by Admin.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 64 },
+        "id": { "type": "number" },
+        "cycleMonthKey": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "cycleMonthLabel": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "resetAtIso": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "resetAtDisplay": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "confirmedBy": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "affectedMembers": { "type": "number" },
+        "clearedTaels": { "type": "number" },
+        "note": { "type": "string", "maxLength": 200 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "workspaceId",
+        "id",
+        "cycleMonthKey",
+        "cycleMonthLabel",
+        "resetAtIso",
+        "resetAtDisplay",
+        "confirmedBy",
+        "affectedMembers",
+        "clearedTaels",
+        "actorUid",
+        "createdAt"
+      ]
+    },
+    "AdminNotification": {
+      "title": "AdminNotification",
+      "description": "Real-time notification alerts for Admin: Member PIN reset requests, Stock bill delete requests, and POS bill delete requests.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 64 },
+        "id": { "type": "number" },
+        "type": { "type": "string", "enum": ["member_pin_reset", "stock_delete_request", "pos_delete_request"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "memberId": { "type": "number" },
+        "memberName": { "type": "string", "maxLength": 120 },
+        "memberCode": { "type": "string", "maxLength": 40 },
+        "targetId": { "type": "number" },
+        "storeId": { "type": "string", "maxLength": 64 },
+        "storeName": { "type": "string", "maxLength": 120 },
+        "billNo": { "type": "string", "maxLength": 40 },
+        "requestedBy": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "requestedAt": { "type": "string", "maxLength": 80 },
+        "isResolved": { "type": "boolean" },
+        "resolvedBy": { "type": "string", "maxLength": 120 },
+        "resolvedAt": { "type": "string", "maxLength": 80 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "workspaceId",
+        "id",
+        "type",
+        "title",
+        "message",
+        "requestedBy",
+        "requestedAt",
+        "isResolved",
+        "actorUid",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -450,6 +568,18 @@
     "/weekly_profit_shares/{shareId}": {
       "schema": { "$ref": "#/entities/WeeklyProfitShare" },
       "description": "Admin-confirmed weekly profit-sharing payouts per store and partner."
+    },
+    "/gold_tael_redemptions/{redemptionId}": {
+      "schema": { "$ref": "#/entities/GoldTaelRedemption" },
+      "description": "Member Gold Tael reward redemption history records."
+    },
+    "/gold_tael_reset_logs/{logId}": {
+      "schema": { "$ref": "#/entities/GoldTaelResetLog" },
+      "description": "Audit log records for Admin-confirmed monthly Gold Tael resets."
+    },
+    "/admin_notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/AdminNotification" },
+      "description": "Admin bell notifications for Member PIN reset, Stock delete, and POS delete requests."
     }
   }
 }

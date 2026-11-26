@@ -122,7 +122,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
           <h1 className="text-3xl sm:text-5xl font-extrabold text-amber-300 tracking-widest uppercase drop-shadow-[0_4px_14px_rgba(0,0,0,0.9)]">
             Wangdynasty
           </h1>
-          <div className="w-full max-w-sm pt-2">
+          <div className="w-full max-w-sm pt-2 space-y-3">
             <button
               type="button"
               onClick={onOpenLogin}
@@ -130,6 +130,15 @@ export const HomeView: React.FC<HomeViewProps> = ({
             >
               <LogIn className="w-5 h-5 text-amber-300" />
               <span>ลงชื่อเข้าสู่ระบบ / เข้าทำงาน</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onNavigate('member_portal')}
+              className="w-full py-3.5 rounded-2xl bg-[#240707]/95 hover:bg-[#380b0b] text-amber-300 font-extrabold text-base flex items-center justify-center gap-2.5 shadow-lg border-2 border-amber-400/75 cursor-pointer"
+            >
+              <Crown className="w-5 h-5 text-amber-300" />
+              <span>Member</span>
             </button>
           </div>
         </div>
@@ -171,7 +180,15 @@ export const HomeView: React.FC<HomeViewProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => onNavigate('member_portal')}
+                className="px-4 py-2.5 rounded-xl bg-[#380b0b] hover:bg-[#4d1111] text-amber-300 border border-amber-400/50 text-xs sm:text-sm font-extrabold flex items-center gap-2 cursor-pointer"
+              >
+                <Crown className="w-4 h-4" />
+                <span>Member</span>
+              </button>
               <button
                 type="button"
                 onClick={onOpenQuickRoleSwitch}
