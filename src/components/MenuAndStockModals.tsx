@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   Banknote,
   ChefHat,
+  Image as ImageIcon,
   PackagePlus,
   Plus,
   Search,
@@ -10,6 +11,7 @@ import {
   UtensilsCrossed,
   X,
 } from 'lucide-react';
+import { isSafeHttpUrl } from '../data/catalogs';
 import type { MenuItem, StockItem, TropicalSetMenu } from '../types';
 
 // 1. Add / Edit Menu & Stock Recipe Modal (shared by Shop & Stock)
@@ -401,6 +403,7 @@ export const SetMenuEditorModal: React.FC<{
     code: string;
     name: string;
     price: number;
+    image?: string;
     items: { name: string; qty: number }[];
   }) => void;
   onDeleteCustomSet?: (setId: string) => void;
@@ -416,6 +419,8 @@ export const SetMenuEditorModal: React.FC<{
   const [code, setCode] = useState('SET 01');
   const [name, setName] = useState('');
   const [price, setPrice] = useState('5000');
+  const [image, setImage] = useState('');
+  const [previewFailed, setPreviewFailed] = useState(false);
   const [items, setItems] = useState<{ name: string; qty: number }[]>([]);
   const [customItemName, setCustomItemName] = useState('');
 
@@ -425,17 +430,23 @@ export const SetMenuEditorModal: React.FC<{
       setCode(editingSet.code || 'SET');
       setName(editingSet.name || '');
       setPrice(String(Number(editingSet.price || 0)));
+      setImage(editingSet.image || '');
       setItems(structuredClone(editingSet.items || []));
     } else {
       setCode('SET PRO');
       setName('');
       setPrice('5000');
+      setImage('');
       setItems([]);
     }
+    setPreviewFailed(false);
     setCustomItemName('');
   }, [open, editingSet]);
 
   if (!open) return null;
+
+  const trimmedImage = image.trim();
+  const hasValidPreview = Boolean(trimmedImage && isSafeHttpUrl(trimmedImage) && !previewFailed);
 
   const addItemToSet = (itemName: string) => {
     const clean = itemName.trim();
@@ -469,6 +480,7 @@ export const SetMenuEditorModal: React.FC<{
       code: code.trim(),
       name: name.trim(),
       price: Math.max(0, Number(price) || 0),
+      image: trimmedImage,
       items,
     });
   };
@@ -545,6 +557,45 @@ export const SetMenuEditorModal: React.FC<{
               onChange={(e) => setPrice(e.target.value)}
               className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-base font-extrabold text-purple-700 focus:outline-none focus:border-slate-900"
             />
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-slate-600 mb-1.5">
+              ลิงก์รูปภาพเมนูเซ็ท (https://... ถ้าไม่ใส่จะใช้รูปเริ่มต้น)
+            </label>
+            <div className="flex items-center gap-3">
+              <div className="w-14 h-14 rounded-2xl border border-amber-200 bg-[#240707] overflow-hidden flex items-center justify-center shrink-0">
+                {hasValidPreview ? (
+                  <img
+                    src={trimmedImage}
+                    alt={name || 'Set preview'}
+                    referrerPolicy="no-referrer"
+                    onError={() => setPreviewFailed(true)}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <ImageIcon className="w-5 h-5 text-amber-300/80" />
+                )}
+              </div>
+              <div className="flex-1 min-w-0 space-y-1">
+                <input
+                  type="url"
+                  maxLength={500}
+                  value={image}
+                  onChange={(e) => {
+                    setImage(e.target.value);
+                    setPreviewFailed(false);
+                  }}
+                  placeholder="https://..."
+                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-700 focus:outline-none focus:border-slate-900"
+                />
+                {trimmedImage && !isSafeHttpUrl(trimmedImage) && (
+                  <p className="text-[11px] font-bold text-rose-600">
+                    ลิงก์รูปภาพต้องขึ้นต้นด้วย https:// หรือ http://
+                  </p>
+                )}
+              </div>
+            </div>
           </div>
 
           <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">

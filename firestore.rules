@@ -75,13 +75,14 @@ service cloud.firestore {
 
     function isValidCustomSetMenu(data) {
       return data.keys().hasAll(['workspaceId', 'id', 'storeId', 'code', 'name', 'price', 'summary', 'items', 'actorUid', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['workspaceId', 'id', 'storeId', 'code', 'name', 'price', 'summary', 'items', 'actorUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'id', 'storeId', 'code', 'name', 'price', 'image', 'summary', 'items', 'actorUid', 'createdAt', 'updatedAt'])
         && isValidWorkspaceId(data)
         && data.id is string && data.id.size() >= 1 && data.id.size() <= 64
         && data.storeId is string && data.storeId.size() >= 1 && data.storeId.size() <= 64
         && data.code is string && data.code.size() >= 1 && data.code.size() <= 40
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
         && data.price is number && data.price >= 0 && data.price <= 10000000
+        && (!data.keys().hasAny(['image']) || (data.image is string && data.image.size() <= 500))
         && data.summary is string && data.summary.size() <= 500
         && data.items is list && data.items.size() >= 1 && data.items.size() <= 50
         && data.items[0] is map
@@ -515,7 +516,7 @@ service cloud.firestore {
         && incoming().storeId == existing().storeId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['code', 'name', 'price', 'summary', 'items', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['code', 'name', 'price', 'image', 'summary', 'items', 'updatedAt']);
       allow delete: if isValidId(setId) && existing().workspaceId == 'wangdynasty';
     }
 

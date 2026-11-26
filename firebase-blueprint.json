@@ -47,6 +47,7 @@
         "code": { "type": "string", "minLength": 1, "maxLength": 40 },
         "name": { "type": "string", "minLength": 1, "maxLength": 120 },
         "price": { "type": "number" },
+        "image": { "type": "string", "maxLength": 500 },
         "summary": { "type": "string", "maxLength": 500 },
         "items": { "type": "array" },
         "actorUid": { "type": "string", "maxLength": 128 },

@@ -14,6 +14,7 @@ import {
   POS_MEMBER_MENUS,
   getMemberDaysRemaining,
   isMemberPosCartItem,
+  isSafeHttpUrl,
 } from '../data/catalogs';
 import type {
   Member,
@@ -176,13 +177,17 @@ export const KitchenEditOrderModal: React.FC<{
       if (idx >= 0) {
         return prev.map((c, i) => (i === idx ? { ...c, qty: c.qty + 1 } : c));
       }
+      const setImage =
+        s.image && isSafeHttpUrl(s.image)
+          ? s.image
+          : 'https://i.postimg.cc/MZhryJfC/image.png';
       return [
         ...prev,
         {
           uid: Date.now() + Math.floor(Math.random() * 10000),
           menuId: s.id,
           name: `${s.code} - ${s.name}`,
-          image: 'https://i.postimg.cc/MZhryJfC/image.png',
+          image: setImage,
           qty: 1,
           unitPrice: Math.max(0, Number(s.price || 0)),
           isSet: true,

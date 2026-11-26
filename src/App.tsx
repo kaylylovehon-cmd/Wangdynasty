@@ -63,6 +63,7 @@ import {
   getMergedStoreSetMenus,
   getStoreObj,
   isMemberPosCartItem,
+  isSafeHttpUrl,
   isValidFourDigitPin,
   mergeQuestConfigs,
   mergeRolePaymentRules,
@@ -2287,11 +2288,15 @@ export default function App() {
         nextQty = Number(curCart[idx].qty || 1) + 1;
         curCart[idx] = { ...curCart[idx], qty: nextQty };
       } else {
+        const setImage =
+          setObj.image && isSafeHttpUrl(setObj.image)
+            ? setObj.image
+            : 'https://i.postimg.cc/MZhryJfC/image.png';
         curCart.push({
           uid: createUniqueIntId(),
           menuId: setObj.id,
           name: `${setObj.code} - ${setObj.name}`,
-          image: 'https://i.postimg.cc/MZhryJfC/image.png',
+          image: setImage,
           qty: 1,
           unitPrice: Number(setObj.price || 0),
           isSet: true,
@@ -2686,6 +2691,7 @@ export default function App() {
     code: string;
     name: string;
     price: number;
+    image?: string;
     items: { name: string; qty: number }[];
   }) => {
     const storeId = appState.activeShopStore || 'tropical_heights';
@@ -2695,6 +2701,8 @@ export default function App() {
     const cleanCode = payload.code.trim().slice(0, 40) || 'SET';
     const cleanName = payload.name.trim().slice(0, 120);
     const cleanPrice = Math.max(0, Math.min(10000000, Math.round(Number(payload.price) || 0)));
+    const rawImg = String(payload.image || '').trim();
+    const cleanImage = rawImg && isSafeHttpUrl(rawImg) ? rawImg.slice(0, 500) : '';
     const cleanItems = payload.items
       .filter((it) => it.name.trim() && it.qty > 0)
       .slice(0, 50)
@@ -2714,6 +2722,7 @@ export default function App() {
           code: cleanCode,
           name: cleanName,
           price: cleanPrice,
+          image: cleanImage,
           summary,
           items: cleanItems,
           updatedAt: serverTimestamp(),
@@ -2726,6 +2735,7 @@ export default function App() {
           code: cleanCode,
           name: cleanName,
           price: cleanPrice,
+          image: cleanImage,
           summary,
           items: cleanItems,
           actorUid: getStaffActorId(appState.currentUser?.name),

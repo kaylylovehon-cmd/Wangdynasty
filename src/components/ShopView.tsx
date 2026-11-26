@@ -25,6 +25,7 @@ import {
   getMergedStoreSetMenus,
   getStoreObj,
   isMemberPosCartItem,
+  isSafeHttpUrl,
   mergeQuestConfigs,
   playKitchenOrderChime,
   playPosOrderSentChime,
@@ -546,56 +547,79 @@ export const ShopView: React.FC<ShopViewProps> = ({
                       🌟 ชุดเซ็ตโปรโมชั่น {storeObj.name}
                     </h3>
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                      {setMenus.map((set) => (
-                        <div
-                          key={set.id}
-                          className="rounded-3xl bg-[#240707] text-amber-50 p-5 border border-amber-500/45 flex flex-col justify-between gap-4 shadow-md"
-                        >
-                          <div className="space-y-2">
-                            <div className="flex items-center justify-between text-xs text-amber-300/90 font-bold">
-                              <span>
-                                {set.isCustomWelcomeSet
-                                  ? '⭐ MEMBER SET'
-                                  : '🛍️ SET MENU'}
-                              </span>
-                              <div className="flex items-center gap-1.5">
-                                <span>{set.code}</span>
-                                {set.isCustom && (
-                                  <button
-                                    type="button"
-                                    onClick={() => onOpenEditSetMenu(set)}
-                                    className="p-1 rounded-lg bg-red-900/80 hover:bg-red-800 text-amber-200 cursor-pointer"
-                                    title="แก้ไขเมนูเซ็ท"
-                                  >
-                                    <Pencil className="w-3 h-3" />
-                                  </button>
+                      {setMenus.map((set) => {
+                        const hasCustomSetImg =
+                          Boolean(set.image) && isSafeHttpUrl(set.image);
+                        return (
+                          <div
+                            key={set.id}
+                            className="rounded-3xl bg-[#240707] text-amber-50 p-5 border border-amber-500/45 flex flex-col justify-between gap-4 shadow-md"
+                          >
+                            <div className="space-y-3">
+                              <div className="flex items-center justify-between text-xs text-amber-300/90 font-bold">
+                                <span>
+                                  {set.isCustomWelcomeSet
+                                    ? '⭐ MEMBER SET'
+                                    : '🛍️ SET MENU'}
+                                </span>
+                                <div className="flex items-center gap-1.5">
+                                  <span>{set.code}</span>
+                                  {!set.isCustomWelcomeSet && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onOpenEditSetMenu(set)}
+                                      className="p-1 rounded-lg bg-red-900/80 hover:bg-red-800 text-amber-200 cursor-pointer"
+                                      title="แก้ไขเมนูเซ็ท / ลิงก์รูปภาพ"
+                                    >
+                                      <Pencil className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="flex items-start gap-3.5">
+                                {hasCustomSetImg && (
+                                  <div className="w-20 h-20 rounded-2xl overflow-hidden border border-amber-400/50 bg-[#140303] shrink-0">
+                                    <img
+                                      src={set.image}
+                                      alt={set.name}
+                                      referrerPolicy="no-referrer"
+                                      className="w-full h-full object-cover"
+                                      onError={(e) => {
+                                        (e.currentTarget as HTMLImageElement).src =
+                                          'https://i.postimg.cc/MZhryJfC/image.png';
+                                      }}
+                                    />
+                                  </div>
                                 )}
+                                <div className="min-w-0 space-y-1.5">
+                                  <h4 className="text-lg font-extrabold text-amber-100 leading-snug">
+                                    {set.name}
+                                  </h4>
+                                  <p className="text-xs text-amber-100/75 leading-relaxed">
+                                    {set.summary}
+                                  </p>
+                                </div>
                               </div>
                             </div>
-                            <h4 className="text-lg font-extrabold text-amber-100">
-                              {set.name}
-                            </h4>
-                            <p className="text-xs text-amber-100/75 leading-relaxed">
-                              {set.summary}
-                            </p>
-                          </div>
-                          <div className="flex items-center justify-between pt-2 border-t border-amber-500/30">
-                            <span className="text-xl font-extrabold text-amber-300 tabular-nums">
-                              {Number(set.price).toLocaleString('th-TH')}{' '}
-                              <span className="text-xs font-normal text-amber-200/80">
-                                LSD
+                            <div className="flex items-center justify-between pt-2 border-t border-amber-500/30">
+                              <span className="text-xl font-extrabold text-amber-300 tabular-nums">
+                                {Number(set.price).toLocaleString('th-TH')}{' '}
+                                <span className="text-xs font-normal text-amber-200/80">
+                                  LSD
+                                </span>
                               </span>
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => onAddTropicalSetToCart(set.id)}
-                              className="w-10 h-10 rounded-full bg-amber-500 hover:bg-amber-400 text-red-950 font-extrabold text-lg flex items-center justify-center cursor-pointer"
-                            >
-                              +
-                            </button>
+                              <button
+                                type="button"
+                                onClick={() => onAddTropicalSetToCart(set.id)}
+                                className="w-10 h-10 rounded-full bg-amber-500 hover:bg-amber-400 text-red-950 font-extrabold text-lg flex items-center justify-center cursor-pointer"
+                              >
+                                +
+                              </button>
+                            </div>
                           </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   </div>
                 )}
@@ -788,26 +812,43 @@ export const ShopView: React.FC<ShopViewProps> = ({
                           }`}
                         >
                           <div className="flex items-start justify-between gap-2">
-                            <div className="min-w-0">
-                              <span className="text-xs font-extrabold text-red-950 leading-snug block">
-                                {row.name}
-                              </span>
-                              {row.isSet && row.subItems && row.subItems.length > 0 && (
-                                <p className="text-[10px] font-semibold text-amber-800/90 mt-0.5 leading-snug">
-                                  ในเซ็ท:{' '}
-                                  {row.subItems
-                                    .map(
-                                      (sub) =>
-                                        `${sub.name} ×${Number(sub.qty || 1) * Number(row.qty || 1)}`
-                                    )
-                                    .join(', ')}
-                                </p>
-                              )}
-                              {isMemberPosCartItem(row) && (
-                                <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-[#240707] text-amber-300 text-[10px] font-bold">
-                                  ไม่นับเข้า POS ร้าน &amp; Quest
+                            <div className="flex items-start gap-2.5 min-w-0">
+                              {row.isSet &&
+                                row.image &&
+                                isSafeHttpUrl(row.image) &&
+                                row.image !== 'https://i.postimg.cc/MZhryJfC/image.png' && (
+                                  <img
+                                    src={row.image}
+                                    alt={row.name}
+                                    referrerPolicy="no-referrer"
+                                    className="w-10 h-10 rounded-xl object-cover border border-amber-300/80 bg-[#240707] shrink-0"
+                                    onError={(e) => {
+                                      (e.currentTarget as HTMLImageElement).src =
+                                        'https://i.postimg.cc/MZhryJfC/image.png';
+                                    }}
+                                  />
+                                )}
+                              <div className="min-w-0">
+                                <span className="text-xs font-extrabold text-red-950 leading-snug block">
+                                  {row.name}
                                 </span>
-                              )}
+                                {row.isSet && row.subItems && row.subItems.length > 0 && (
+                                  <p className="text-[10px] font-semibold text-amber-800/90 mt-0.5 leading-snug">
+                                    ในเซ็ท:{' '}
+                                    {row.subItems
+                                      .map(
+                                        (sub) =>
+                                          `${sub.name} ×${Number(sub.qty || 1) * Number(row.qty || 1)}`
+                                      )
+                                      .join(', ')}
+                                  </p>
+                                )}
+                                {isMemberPosCartItem(row) && (
+                                  <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-[#240707] text-amber-300 text-[10px] font-bold">
+                                    ไม่นับเข้า POS ร้าน &amp; Quest
+                                  </span>
+                                )}
+                              </div>
                             </div>
                             <div className="flex items-center gap-1 shrink-0">
                               <button

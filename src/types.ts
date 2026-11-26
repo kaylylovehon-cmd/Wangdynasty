@@ -249,6 +249,7 @@ export interface TropicalSetMenu {
   code: string;
   name: string;
   price: number;
+  image?: string;
   isCustomWelcomeSet?: boolean;
   summary: string;
   items: { name: string; qty: number }[];
