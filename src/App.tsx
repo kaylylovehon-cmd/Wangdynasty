@@ -805,12 +805,14 @@ export default function App() {
 
           if (list.length > 0) {
             staffDocIdsRef.current = nextMap;
+            const docById = new Map(snap.docs.map((d) => [d.id, d]));
+
             if (!presetClareSyncedRef.current && !snap.metadata.fromCache) {
               presetClareSyncedRef.current = true;
               const hasClare = list.some(
                 (u) => String(u.name || '').trim().toLowerCase() === 'clare lucie'
               );
-              if (!hasClare) {
+              if (!hasClare && !docById.has('staff_clare_lucie')) {
                 void setDoc(doc(db, 'staff_users', 'staff_clare_lucie'), {
                   workspaceId: WORKSPACE_ID,
                   id: createUniqueIntId(),
@@ -838,20 +840,34 @@ export default function App() {
                     .toLowerCase() === 'kenzo wamg'
               );
               if (typoDocs.length > 0) {
+                const existingKenzoDoc =
+                  docById.get('staff_kenzo_wang') ||
+                  snap.docs.find(
+                    (d) =>
+                      String((d.data() as StaffUser).name || '')
+                        .trim()
+                        .toLowerCase() === 'kenzo wang'
+                  );
                 const batch = writeBatch(db);
-                typoDocs.forEach((d) => batch.delete(d.ref));
-                batch.set(doc(db, 'staff_users', 'staff_kenzo_wang'), {
-                  workspaceId: WORKSPACE_ID,
-                  id: createUniqueIntId(),
-                  name: 'Kenzo Wang',
-                  role: 'Admin',
-                  pin: '2323',
-                  accessType: 'full_admin',
-                  accessLabel: 'เทียบเท่าแอดมิน (ทุกระบบ)',
-                  actorUid: 'staff:system',
-                  createdAt: serverTimestamp(),
-                  updatedAt: serverTimestamp(),
+                typoDocs.forEach((d) => {
+                  if (!existingKenzoDoc || d.id !== existingKenzoDoc.id) {
+                    batch.delete(d.ref);
+                  }
                 });
+                if (!existingKenzoDoc && !docById.has('staff_kenzo_wang')) {
+                  batch.set(doc(db, 'staff_users', 'staff_kenzo_wang'), {
+                    workspaceId: WORKSPACE_ID,
+                    id: createUniqueIntId(),
+                    name: 'Kenzo Wang',
+                    role: 'Admin',
+                    pin: '2323',
+                    accessType: 'full_admin',
+                    accessLabel: 'เทียบเท่าแอดมิน (ทุกระบบ)',
+                    actorUid: 'staff:system',
+                    createdAt: serverTimestamp(),
+                    updatedAt: serverTimestamp(),
+                  });
+                }
                 void batch
                   .commit()
                   .catch((err) =>
@@ -863,12 +879,20 @@ export default function App() {
             if (!presetRosterSyncedRef.current && !snap.metadata.fromCache) {
               presetRosterSyncedRef.current = true;
               const ops: BatchOp[] = [];
+              const sequentialReplacements: {
+                ref: (typeof snap.docs)[number]['ref'];
+                data: Record<string, unknown>;
+              }[] = [];
               const targetSyncedPresets = PRESET_STAFF_DIRECTORY.filter(
                 (p) =>
                   p.accessType === 'full_admin' || p.accessType === 'pnl_store'
               );
               targetSyncedPresets.forEach((preset) => {
                 const key = preset.name.trim().toLowerCase();
+                const safeDocId = `staff_${preset.name
+                  .toLowerCase()
+                  .replace(/[^a-z0-9]+/g, '_')
+                  .replace(/^_+|_+$/g, '')}`;
                 const matchingDocs = snap.docs.filter((d) => {
                   const rawName = String((d.data() as StaffUser).name || '')
                     .trim()
@@ -896,27 +920,26 @@ export default function App() {
                   })();
 
                 if (!isAlreadySynced) {
-                  matchingDocs.forEach((d) => {
-                    ops.push((batch) => batch.delete(d.ref));
-                  });
-                  const safeDocId = `staff_${preset.name
-                    .toLowerCase()
-                    .replace(/[^a-z0-9]+/g, '_')
-                    .replace(/^_+|_+$/g, '')}`;
-                  const existingRaw = matchingDocs[0]?.data() as
-                    | StaffUser
+                  const docAtSafeId = docById.get(safeDocId);
+                  const existingRaw = (docAtSafeId?.data() ||
+                    matchingDocs[0]?.data()) as
+                    | (StaffUser & {
+                        actorUid?: string;
+                        createdAt?: unknown;
+                      })
                     | undefined;
+                  const resolvedRole =
+                    preset.accessType === 'full_admin'
+                      ? 'Admin'
+                      : existingRaw?.role &&
+                          existingRaw.role.toLowerCase() !== 'admin'
+                        ? existingRaw.role
+                        : preset.role;
                   const newDocData: Record<string, unknown> = {
                     workspaceId: WORKSPACE_ID,
                     id: existingRaw?.id || createUniqueIntId(),
                     name: preset.name,
-                    role:
-                      preset.accessType === 'full_admin'
-                        ? 'Admin'
-                        : existingRaw?.role &&
-                            existingRaw.role.toLowerCase() !== 'admin'
-                          ? existingRaw.role
-                          : preset.role,
+                    role: resolvedRole,
                     actorUid: 'staff:system',
                     createdAt: serverTimestamp(),
                     updatedAt: serverTimestamp(),
@@ -927,14 +950,67 @@ export default function App() {
                     newDocData.allowedStore = preset.allowedStore;
                   if (preset.accessLabel)
                     newDocData.accessLabel = preset.accessLabel;
-                  ops.push((batch) =>
-                    batch.set(doc(db, 'staff_users', safeDocId), newDocData)
-                  );
+
+                  if (docAtSafeId) {
+                    // Delete only duplicate docs whose ID !== safeDocId
+                    matchingDocs.forEach((d) => {
+                      if (d.id !== safeDocId) {
+                        ops.push((batch) => batch.delete(d.ref));
+                      }
+                    });
+                    const safeRaw = docAtSafeId.data() as StaffUser & {
+                      actorUid?: string;
+                      createdAt?: unknown;
+                    };
+                    const canInPlaceUpdate =
+                      String(safeRaw.name || '').trim() === preset.name &&
+                      typeof safeRaw.actorUid === 'string' &&
+                      safeRaw.createdAt !== undefined &&
+                      safeRaw.createdAt !== null;
+                    if (canInPlaceUpdate) {
+                      const updateFields: Record<string, unknown> = {
+                        role: resolvedRole,
+                        updatedAt: serverTimestamp(),
+                      };
+                      if (preset.pin && !safeRaw.pin) updateFields.pin = preset.pin;
+                      if (preset.accessType)
+                        updateFields.accessType = preset.accessType;
+                      if (preset.allowedStore && !safeRaw.allowedStore)
+                        updateFields.allowedStore = preset.allowedStore;
+                      if (preset.accessLabel && !safeRaw.accessLabel)
+                        updateFields.accessLabel = preset.accessLabel;
+                      ops.push((batch) =>
+                        batch.update(docAtSafeId.ref, updateFields)
+                      );
+                    } else {
+                      sequentialReplacements.push({
+                        ref: docAtSafeId.ref,
+                        data: newDocData,
+                      });
+                    }
+                  } else {
+                    matchingDocs.forEach((d) => {
+                      ops.push((batch) => batch.delete(d.ref));
+                    });
+                    ops.push((batch) =>
+                      batch.set(doc(db, 'staff_users', safeDocId), newDocData)
+                    );
+                  }
                 }
               });
 
-              if (ops.length > 0) {
-                void commitBatchOps(ops).catch((err) =>
+              const runRosterSync = async () => {
+                if (ops.length > 0) {
+                  await commitBatchOps(ops);
+                }
+                for (const rep of sequentialReplacements) {
+                  await deleteDoc(rep.ref);
+                  await setDoc(rep.ref, rep.data);
+                }
+              };
+
+              if (ops.length > 0 || sequentialReplacements.length > 0) {
+                void runRosterSync().catch((err) =>
                   handleFirestoreError(err, OperationType.WRITE, 'staff_users')
                 );
               }
