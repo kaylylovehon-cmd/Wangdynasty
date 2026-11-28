@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Crown,
   Eye,
+  Image as ImageIcon,
   LayoutDashboard,
   Package,
   PieChart,
@@ -15,6 +16,7 @@ import {
   RotateCcw,
   Save,
   Search,
+  Send,
   Settings2,
   ShoppingBag,
   Trash2,
@@ -36,6 +38,7 @@ import type {
   StaffUser,
   StockDeleteLog,
   StockLog,
+  WeeklyPosSaleSubmission,
   WeeklyProfitShare,
   WeeklyProfitShareRecipientBreakdown,
   WeeklyProfitShareRecipientTotal,
@@ -77,6 +80,7 @@ interface PnLViewProps {
   stockDeleteLogs: StockDeleteLog[];
   bagLogs: BagLog[];
   weeklyProfitShares: WeeklyProfitShare[];
+  weeklyPosSaleSubmissions: WeeklyPosSaleSubmission[];
   weeklyShareRules: WeeklyProfitShareRuleConfig[];
   users: StaffUser[];
   isFullAdmin: boolean;
@@ -100,6 +104,18 @@ interface PnLViewProps {
   ) => Promise<boolean>;
   onDeleteWeeklyProfitShare: (shareId: number) => void;
   onSaveWeeklyShareRules: (rules: WeeklyProfitShareRuleConfig[]) => void;
+  onSubmitWeeklyPosSale: (payload: {
+    orders: ShopOrder[];
+    weekLabel: string;
+    startDate: string;
+    endDate: string;
+    storeId: string;
+    storeName: string;
+    note?: string;
+    targetSubmissionId?: number | null;
+  }) => Promise<boolean>;
+  onDeleteWeeklyPosSale: (submissionId: number) => Promise<void> | void;
+  onPreviewWeeklyPosSaleImage: (submission: WeeklyPosSaleSubmission) => void;
 }
 
 function getDateRangeForPnLPreset(preset: PnLDatePreset): {
@@ -169,6 +185,7 @@ export const PnLView: React.FC<PnLViewProps> = ({
   stockDeleteLogs,
   bagLogs,
   weeklyProfitShares,
+  weeklyPosSaleSubmissions,
   weeklyShareRules,
   users,
   isFullAdmin,
@@ -185,6 +202,9 @@ export const PnLView: React.FC<PnLViewProps> = ({
   onConfirmWeeklyProfitShare,
   onDeleteWeeklyProfitShare,
   onSaveWeeklyShareRules,
+  onSubmitWeeklyPosSale,
+  onDeleteWeeklyPosSale,
+  onPreviewWeeklyPosSaleImage,
 }) => {
   const [activeTab, setActiveTab] = useState<PnLSidebarTab>('overview');
   const initialRange = getDateRangeForPnLPreset(pnlDatePreset);
@@ -326,6 +346,22 @@ export const PnLView: React.FC<PnLViewProps> = ({
   const [confirmDeleteStockLog, setConfirmDeleteStockLog] =
     useState<StockLog | null>(null);
 
+  // Weekly POS Sale Submission State
+  const [selectedPosBillIds, setSelectedPosBillIds] = useState<number[]>([]);
+  const [showWeeklyPosSubmitModal, setShowWeeklyPosSubmitModal] =
+    useState(false);
+  const [weeklyPosTargetSubmissionId, setWeeklyPosTargetSubmissionId] =
+    useState<number | null>(null);
+  const [weeklyPosWeekLabel, setWeeklyPosWeekLabel] = useState('');
+  const [weeklyPosNote, setWeeklyPosNote] = useState('');
+  const [weeklyPosModalSearch, setWeeklyPosModalSearch] = useState('');
+  const [weeklyPosModalScope, setWeeklyPosModalScope] = useState<
+    'filtered' | 'unsubmitted' | 'selected' | 'all_permitted'
+  >('unsubmitted');
+  const [isSubmittingWeeklyPos, setIsSubmittingWeeklyPos] = useState(false);
+  const [confirmDeletePosSubmission, setConfirmDeletePosSubmission] =
+    useState<WeeklyPosSaleSubmission | null>(null);
+
   const effectiveStoreFilter = canSelectMultipleStores
     ? storeFilter === 'all' || permittedStoreIds.has(storeFilter)
       ? storeFilter
@@ -342,6 +378,35 @@ export const PnLView: React.FC<PnLViewProps> = ({
     () => new Set(targetStores.map((s) => s.id)),
     [targetStores]
   );
+
+  const allPermittedPaidBills = useMemo(
+    () =>
+      (shopOrders || [])
+        .filter((o) => o.status === 'paid' && permittedStoreIds.has(o.storeId))
+        .sort((a, b) => Number(b.id) - Number(a.id)),
+    [shopOrders, permittedStoreIds]
+  );
+
+  const allPermittedPaidBillById = useMemo(() => {
+    const map = new Map<number, ShopOrder>();
+    allPermittedPaidBills.forEach((o) => {
+      map.set(Number(o.id), o);
+    });
+    return map;
+  }, [allPermittedPaidBills]);
+
+  const submittedOrderSubmissionMap = useMemo(() => {
+    const map = new Map<number, WeeklyPosSaleSubmission[]>();
+    (weeklyPosSaleSubmissions || []).forEach((sub) => {
+      (sub.orderIds || []).forEach((oid) => {
+        const numId = Number(oid);
+        const list = map.get(numId) || [];
+        list.push(sub);
+        map.set(numId, list);
+      });
+    });
+    return map;
+  }, [weeklyPosSaleSubmissions]);
 
   // Unique names for dropdowns
   const posNameOptions = useMemo(() => {
@@ -402,14 +467,27 @@ export const PnLView: React.FC<PnLViewProps> = ({
   let totalMemberRenewRev = 0;
   let totalMemberRenewCount = 0;
   let totalMemberRev = 0;
+  let totalUnsubmittedOrdersCount = 0;
+  let totalUnsubmittedPosStoreRev = 0;
+  let totalUnsubmittedMemberRev = 0;
+  let totalUnsubmittedGrandTotal = 0;
+  const unsubmittedOrdersList: ShopOrder[] = [];
 
   const storeStats = targetStores.map((st) => {
-    const paidOrders = (shopOrders || []).filter(
+    const scopedStorePaidOrders = (shopOrders || []).filter(
       (o) =>
         o.storeId === st.id &&
         o.status === 'paid' &&
         isIsoInDateRange(o.paidAt || o.createdAt, startDate, endDate)
     );
+    const paidOrders = scopedStorePaidOrders.filter((o) =>
+      submittedOrderSubmissionMap.has(Number(o.id))
+    );
+    const unsubmittedOrders = scopedStorePaidOrders.filter(
+      (o) => !submittedOrderSubmissionMap.has(Number(o.id))
+    );
+    unsubmittedOrdersList.push(...unsubmittedOrders);
+
     const stockPurchases = (stockLogs || []).filter(
       (l) =>
         l.storeId === st.id &&
@@ -470,6 +548,21 @@ export const PnLView: React.FC<PnLViewProps> = ({
       }
     );
 
+    const unsubmittedTotals = unsubmittedOrders.reduce(
+      (acc, o) => {
+        const sp = splitShopOrderRevenue(o);
+        acc.posStoreRevenue += sp.posStoreRevenue;
+        acc.memberTotalRevenue += sp.memberTotalRevenue;
+        acc.grandTotal += Number(o.grandTotal || 0);
+        return acc;
+      },
+      {
+        posStoreRevenue: 0,
+        memberTotalRevenue: 0,
+        grandTotal: 0,
+      }
+    );
+
     const rev = typeFilter === 'cost' ? 0 : orderSplitTotals.posStoreRevenue;
     const memberNewRev =
       typeFilter === 'cost' ? 0 : orderSplitTotals.memberNewRevenue;
@@ -507,9 +600,18 @@ export const PnLView: React.FC<PnLViewProps> = ({
     totalMemberRenewCount += memberRenewCount;
     totalMemberRev += memberTotalRev;
 
+    totalUnsubmittedOrdersCount += unsubmittedOrders.length;
+    totalUnsubmittedPosStoreRev += unsubmittedTotals.posStoreRevenue;
+    totalUnsubmittedMemberRev += unsubmittedTotals.memberTotalRevenue;
+    totalUnsubmittedGrandTotal += unsubmittedTotals.grandTotal;
+
     return {
       store: st,
       paidOrdersCount: paidOrders.length,
+      unsubmittedCount: unsubmittedOrders.length,
+      unsubmittedPosStoreRev: unsubmittedTotals.posStoreRevenue,
+      unsubmittedMemberRev: unsubmittedTotals.memberTotalRevenue,
+      unsubmittedGrandTotal: unsubmittedTotals.grandTotal,
       stockPurchasesCount: stockPurchases.length,
       eventPurchasesCount: eventStockPurchases.length,
       eventCost,
@@ -526,6 +628,8 @@ export const PnLView: React.FC<PnLViewProps> = ({
       profit,
     };
   });
+
+  unsubmittedOrdersList.sort((a, b) => Number(b.id) - Number(a.id));
 
   const totalCost = totalStockCost + totalBagCost;
   const netProfit = totalRev - totalCost;
@@ -992,6 +1096,7 @@ export const PnLView: React.FC<PnLViewProps> = ({
           (o) =>
             o.storeId === rule.storeId &&
             o.status === 'paid' &&
+            submittedOrderSubmissionMap.has(Number(o.id)) &&
             isIsoInDateRange(o.paidAt || o.createdAt, startDate, endDate)
         );
         const stockPurchases = (stockLogs || []).filter(
@@ -1528,15 +1633,15 @@ export const PnLView: React.FC<PnLViewProps> = ({
               </h1>
               <p className="text-sm text-stone-600 mt-0.5">
                 {activeTab === 'overview' &&
-                  'สรุปยอดขายของ POS หักต้นทุน Stock และต้นทุนถุง (ใบละ 200 ฿) แยกรายร้าน (ไม่รวมบิลซื้อออก Event)'}
+                  'สรุปยอดขายจากบิล POS ที่ส่งยอดแล้ว หักต้นทุน Stock และต้นทุนถุง (ใบละ 200 ฿) แยกรายร้าน (ไม่รวมบิลซื้อออก Event และบิล POS ที่ยังไม่ได้ส่งยอด)'}
                 {activeTab === 'pos_sale' &&
-                  'เลือกกรองรายชื่อลูกค้า/พนักงาน เลือกช่วงวันที่ แก้ไขหรือลบบิลได้'}
+                  'เลือกกรองรายชื่อลูกค้า/พนักงาน เลือกช่วงวันที่ ติ๊กเลือกบิล (หรือติ๊กทั้งหมด) เพื่อส่งยอดขาย POS ประจำสัปดาห์ และส่งบิลเพิ่มเติมได้'}
                 {activeTab === 'bill_stock' &&
                   'ตรวจสอบประวัติซื้อ Stock อนุมัติคำขอลบบิล และดูบันทึกการยกเลิก/ลบ Bill Stock ย้อนหลัง'}
                 {activeTab === 'event_cost' &&
                   'รวมยอดบิล Stock ที่ติ๊ก "ซื้อออก Event" แยกต่างหากจากต้นทุนร้าน สามารถเลือกดูตามช่วงวันที่ได้'}
                 {activeTab === 'weekly_share' &&
-                  'เลือกช่วงวันที่แล้วกด "คำนวณส่วนแบ่ง" เพื่อตรวจสอบยอดแบ่งตามสัดส่วนแต่ละร้าน ก่อนกดยืนยันยอดบันทึกจริง'}
+                  'คำนวณจากบิล POS ที่ส่งยอดแล้วเท่านั้น — เลือกช่วงวันที่แล้วกด "คำนวณส่วนแบ่ง" เพื่อตรวจสอบยอดแบ่งตามสัดส่วนแต่ละร้าน ก่อนกดยืนยันยอดบันทึกจริง'}
               </p>
             </div>
             {pendingDeleteStockLogs.length > 0 && activeTab !== 'bill_stock' && (
@@ -1576,7 +1681,7 @@ export const PnLView: React.FC<PnLViewProps> = ({
                       {p.label}
                     </button>
                   ))}
-                  {activeTab === 'weekly_share' && (
+                  {(activeTab === 'weekly_share' || activeTab === 'pos_sale') && (
                     <>
                       <button
                         type="button"
@@ -1803,13 +1908,16 @@ export const PnLView: React.FC<PnLViewProps> = ({
           {/* ==================== TAB 1: OVERVIEW ==================== */}
           {activeTab === 'overview' && (
             <>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                 <div className="bg-[#fffdf8] rounded-3xl border border-amber-300/70 p-5 shadow-xs">
                   <p className="text-xs font-bold uppercase tracking-wider text-stone-500">
-                    รายได้รวมจากระบบ POS
+                    รายได้รวมจากระบบ POS (ส่งยอดแล้ว)
                   </p>
                   <p className="text-2xl sm:text-3xl font-extrabold text-emerald-700 mt-2 tabular-nums">
                     +{formatMoney(totalRev)} ฿
+                  </p>
+                  <p className="text-[11px] font-semibold text-stone-500 mt-1">
+                    นับเฉพาะบิล POS ที่กดส่งยอดแล้วเท่านั้น
                   </p>
                 </div>
                 <div className="bg-[#fffdf8] rounded-3xl border border-amber-300/70 p-5 shadow-xs">
@@ -1839,6 +1947,9 @@ export const PnLView: React.FC<PnLViewProps> = ({
                   >
                     {formatMoney(netProfit)} ฿
                   </p>
+                  <p className="text-[11px] font-semibold text-stone-500 mt-1">
+                    คำนวณจากยอด POS ที่ส่งยอดแล้ว
+                  </p>
                 </div>
                 <button
                   type="button"
@@ -1855,6 +1966,144 @@ export const PnLView: React.FC<PnLViewProps> = ({
                     แยกจากต้นทุนร้าน · กดดูรายละเอียด
                   </p>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('pos_sale')}
+                  className="text-left bg-amber-50/90 hover:bg-amber-100/80 rounded-3xl border-2 border-amber-400/90 p-5 shadow-xs transition-colors cursor-pointer"
+                >
+                  <p className="text-xs font-bold uppercase tracking-wider text-amber-900">
+                    ยอด POS ที่ยังไม่ได้ส่งบิล ({totalUnsubmittedOrdersCount} บิล)
+                  </p>
+                  <p className="text-2xl sm:text-3xl font-extrabold text-amber-800 mt-2 tabular-nums">
+                    {formatMoney(totalUnsubmittedGrandTotal)} ฿
+                  </p>
+                  <p className="text-[11px] font-bold text-amber-800/85 mt-1 tabular-nums">
+                    POS ร้าน {formatMoney(totalUnsubmittedPosStoreRev)} ฿
+                    {totalUnsubmittedMemberRev > 0
+                      ? ` · Member ${formatMoney(totalUnsubmittedMemberRev)} ฿`
+                      : ''}{' '}
+                    · กดไปส่งยอด
+                  </p>
+                </button>
+              </div>
+
+              {/* Unsubmitted POS Bills Summary Section */}
+              <div className="bg-[#fffdf8] rounded-3xl border-2 border-amber-400/80 p-6 shadow-xs space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-10 h-10 rounded-2xl bg-amber-500 text-red-950 flex items-center justify-center shrink-0 border border-amber-300">
+                      <Receipt className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h3 className="text-base sm:text-lg font-extrabold text-red-950">
+                        ยอด POS ที่ยังไม่ได้ส่งบิล (ยังไม่นำเข้ารายได้งบกำไรขาดทุน)
+                      </h3>
+                      <p className="text-xs text-stone-500">
+                        บิลที่รับชำระเงินแล้วแต่ยังไม่ได้กดส่งยอดขาย POS ประจำสัปดาห์ จะยังไม่ถูกนำไปรวมในภาพรวมงบกำไรขาดทุนและงบกำไรขาดทุน Week
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('pos_sale')}
+                    className="px-4 py-2.5 rounded-2xl bg-red-800 hover:bg-red-900 text-amber-100 border border-amber-400/50 text-xs font-extrabold inline-flex items-center gap-2 cursor-pointer shadow-xs shrink-0"
+                  >
+                    <Send className="w-4 h-4 text-amber-300" />
+                    <span>
+                      ไปหน้า POS Sale เพื่อส่งยอด
+                      {totalUnsubmittedOrdersCount > 0
+                        ? ` (${totalUnsubmittedOrdersCount} บิล)`
+                        : ''}
+                    </span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4">
+                    <div className="text-xs font-bold text-stone-600">
+                      จำนวนบิลที่ยังไม่ได้ส่งบิล
+                    </div>
+                    <p className="text-2xl font-extrabold text-red-950 mt-1.5 tabular-nums">
+                      {totalUnsubmittedOrdersCount.toLocaleString('th-TH')} บิล
+                    </p>
+                  </div>
+                  <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4">
+                    <div className="text-xs font-bold text-stone-600">
+                      ยอด POS ร้านที่ยังไม่ได้ส่งบิล
+                    </div>
+                    <p className="text-2xl font-extrabold text-amber-800 mt-1.5 tabular-nums">
+                      {formatMoney(totalUnsubmittedPosStoreRev)} ฿
+                    </p>
+                  </div>
+                  <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4">
+                    <div className="text-xs font-bold text-stone-600">
+                      ยอด Member ในบิลที่ยังไม่ได้ส่ง
+                    </div>
+                    <p className="text-2xl font-extrabold text-red-900 mt-1.5 tabular-nums">
+                      {formatMoney(totalUnsubmittedMemberRev)} ฿
+                    </p>
+                  </div>
+                  <div className="rounded-2xl border border-amber-500/60 bg-[#240707] text-amber-50 p-4">
+                    <div className="text-xs font-bold text-amber-200/90">
+                      รวมยอดเงินที่ยังไม่ได้ส่งบิล
+                    </div>
+                    <p className="text-2xl font-extrabold text-amber-300 mt-1.5 tabular-nums">
+                      {formatMoney(totalUnsubmittedGrandTotal)} ฿
+                    </p>
+                  </div>
+                </div>
+
+                {totalUnsubmittedOrdersCount === 0 ? (
+                  <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-xs font-bold text-emerald-800 flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+                    <span>
+                      ไม่มีบิล POS ค้างส่งยอดในช่วงวันที่และร้านค้าที่เลือก — บิลที่รับชำระเงินทั้งหมดถูกส่งยอดเรียบร้อยแล้ว
+                    </span>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="font-bold text-stone-500">
+                        แยกตามร้านที่ยังไม่ได้ส่งบิล:
+                      </span>
+                      {storeStats
+                        .filter((r) => r.unsubmittedCount > 0)
+                        .map((r) => (
+                          <span
+                            key={`unsub-store-${r.store.id}`}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-100/80 border border-amber-300 text-red-950 font-bold tabular-nums"
+                          >
+                            <StoreLogo store={r.store} sizeClass="w-4 h-4" />
+                            <span>
+                              {r.store.name}: {r.unsubmittedCount} บิล · รวม {formatMoney(r.unsubmittedGrandTotal)} ฿
+                              {r.unsubmittedMemberRev > 0
+                                ? ` (POS ${formatMoney(r.unsubmittedPosStoreRev)} ฿)`
+                                : ''}
+                            </span>
+                          </span>
+                        ))}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-amber-200/70">
+                      <span className="text-[11px] font-bold text-stone-500 mr-1">
+                        บิลที่ยังไม่ได้ส่งยอด:
+                      </span>
+                      {unsubmittedOrdersList.slice(0, 14).map((ord) => (
+                        <span
+                          key={`unsub-ord-${ord.id}`}
+                          className="px-2 py-0.5 rounded-md bg-white border border-amber-300 text-[11px] font-bold text-stone-700 tabular-nums"
+                        >
+                          {ord.billNo} ({ord.storeName} · {formatMoney(Number(ord.grandTotal || 0))} ฿)
+                        </span>
+                      ))}
+                      {unsubmittedOrdersList.length > 14 && (
+                        <span className="px-2 py-0.5 rounded-md bg-amber-200 text-red-950 text-[11px] font-extrabold">
+                          + อีก {unsubmittedOrdersList.length - 14} บิล
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Dedicated Member Revenue Section (Excluded from Store POS & Quest) */}
@@ -1958,11 +2207,21 @@ export const PnLView: React.FC<PnLViewProps> = ({
                       </div>
                       <div className="pt-2 border-t border-amber-200/60 space-y-1 text-xs">
                         <div className="flex justify-between">
-                          <span className="text-stone-500">ยอดขาย POS:</span>
+                          <span className="text-stone-500">ยอดขาย POS (ส่งยอดแล้ว):</span>
                           <span className="font-extrabold text-emerald-700 tabular-nums">
                             +{formatMoney(row.rev)} ฿
                           </span>
                         </div>
+                        {row.unsubmittedCount > 0 && (
+                          <div className="flex justify-between">
+                            <span className="text-amber-800 font-semibold">
+                              ยังไม่ส่งบิล ({row.unsubmittedCount} บิล):
+                            </span>
+                            <span className="font-bold text-amber-800 tabular-nums">
+                              {formatMoney(row.unsubmittedGrandTotal)} ฿
+                            </span>
+                          </div>
+                        )}
                         <div className="flex justify-between">
                           <span className="text-stone-500">ยอดซื้อ Stock:</span>
                           <span className="font-extrabold text-red-700 tabular-nums">
@@ -2002,7 +2261,7 @@ export const PnLView: React.FC<PnLViewProps> = ({
                     <thead>
                       <tr className="border-b border-amber-200 text-xs font-bold uppercase text-stone-500">
                         <th className="py-3 px-3">ร้านค้า</th>
-                        <th className="py-3 px-3 text-right">จำนวนบิลขาย</th>
+                        <th className="py-3 px-3 text-right">บิลที่ส่งยอดแล้ว</th>
                         <th className="py-3 px-3 text-right">รายได้ (POS)</th>
                         <th className="py-3 px-3 text-right">ต้นทุน (Stock)</th>
                         <th className="py-3 px-3 text-right">ต้นทุนถุง (ค่าใช้จ่าย)</th>
@@ -2019,7 +2278,12 @@ export const PnLView: React.FC<PnLViewProps> = ({
                             </div>
                           </td>
                           <td className="py-3.5 px-3 text-right text-stone-600 font-semibold tabular-nums">
-                            {row.paidOrdersCount} บิล
+                            <div>{row.paidOrdersCount} บิล</div>
+                            {row.unsubmittedCount > 0 && (
+                              <div className="text-[11px] font-bold text-amber-700">
+                                ยังไม่ส่ง {row.unsubmittedCount} บิล ({formatMoney(row.unsubmittedGrandTotal)} ฿)
+                              </div>
+                            )}
                           </td>
                           <td className="py-3.5 px-3 text-right font-extrabold text-emerald-700 tabular-nums">
                             +{formatMoney(row.rev)} ฿
@@ -2231,145 +2495,596 @@ export const PnLView: React.FC<PnLViewProps> = ({
           )}
 
           {/* ==================== TAB 2: POS SALE ==================== */}
-          {activeTab === 'pos_sale' && (
-            <div className="bg-[#fffdf8] rounded-3xl border border-amber-300/70 p-6 shadow-xs space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h3 className="font-extrabold text-lg text-red-950">
-                    ประวัติบิลที่รับชำระเงินแล้ว (POS)
-                  </h3>
-                  <p className="text-xs text-stone-500">
-                    พบ {filteredPaidBills.length} บิล ตามช่วงวันที่ ร้านค้า และรายชื่อที่เลือก
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="px-3 py-1.5 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 text-xs font-extrabold tabular-nums">
-                    ต้นทุนถุงจาก POS: -{formatMoney(totalPosBagCost)} ฿
-                  </span>
-                  <span className="px-3 py-1.5 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 text-xs font-extrabold tabular-nums">
-                    ส่วนลดรวม: -{formatMoney(totalPosDiscounts)} ฿
-                  </span>
-                  <span className="px-3 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-extrabold tabular-nums">
-                    ยอดขาย POS ร้าน: {formatMoney(totalPosStoreOnlySales)} ฿
-                  </span>
-                  <span className="px-3 py-1.5 rounded-lg bg-red-950 text-amber-200 border border-amber-500/40 text-xs font-extrabold tabular-nums">
-                    ยอด Member แยก: {formatMoney(totalPosMemberSales)} ฿
-                  </span>
-                  <span className="px-3 py-1.5 rounded-lg bg-stone-100 text-stone-800 border border-stone-200 text-xs font-extrabold tabular-nums">
-                    รวมยอดบิลทั้งหมด: {formatMoney(totalPosSales)} ฿
-                  </span>
-                </div>
-              </div>
+          {activeTab === 'pos_sale' && (() => {
+            const selectedPosBillIdSet = new Set(selectedPosBillIds);
+            const selectedPosOrders = selectedPosBillIds
+              .map((id) => allPermittedPaidBillById.get(Number(id)))
+              .filter((o): o is ShopOrder => Boolean(o));
 
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="border-b border-slate-200 text-xs font-bold uppercase text-slate-400">
-                      <th className="py-2.5 px-2">เลขบิล / เวลา</th>
-                      <th className="py-2.5 px-2">ร้านค้า</th>
-                      <th className="py-2.5 px-2">ลูกค้า</th>
-                      <th className="py-2.5 px-2">พนักงานรับบิล</th>
-                      <th className="py-2.5 px-2">รายการ & ถุง</th>
-                      <th className="py-2.5 px-2 text-right">ส่วนลด</th>
-                      <th className="py-2.5 px-2 text-right">ยอดชำระสุทธิ</th>
-                      <th className="py-2.5 px-2 text-right">จัดการ</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 text-xs">
-                    {filteredPaidBills.length === 0 ? (
-                      <tr>
-                        <td colSpan={8} className="py-10 text-center text-slate-400">
-                          ไม่พบประวัติบิล POS Sale ที่ตรงกับเงื่อนไขที่เลือก
-                        </td>
-                      </tr>
-                    ) : (
-                      filteredPaidBills.map((b) => {
-                        const ordBagCount = Number(b.bagCount || 0);
-                        const ordBagCost = Number(
-                          b.bagCost !== undefined
-                            ? b.bagCost
-                            : ordBagCount * BAG_UNIT_PRICE
-                        );
-                        const billSplit = splitShopOrderRevenue(b);
-                        return (
-                          <tr key={b.id} className="hover:bg-slate-50">
-                            <td className="py-2.5 px-2 font-bold text-slate-900 whitespace-nowrap">
-                              {b.billNo}{' '}
-                              <span className="text-slate-400 font-normal">
-                                ({b.createdTime || ''})
+            const filteredBillIds = filteredPaidBills.map((b) => Number(b.id));
+            const selectedInFilteredCount = filteredBillIds.filter((id) =>
+              selectedPosBillIdSet.has(id)
+            ).length;
+            const allFilteredChecked =
+              filteredBillIds.length > 0 &&
+              selectedInFilteredCount === filteredBillIds.length;
+            const someFilteredChecked =
+              selectedInFilteredCount > 0 && !allFilteredChecked;
+
+            const unsubmittedFilteredBills = filteredPaidBills.filter(
+              (b) => !submittedOrderSubmissionMap.has(Number(b.id))
+            );
+            const allUnsubmittedPermittedBills = allPermittedPaidBills.filter(
+              (b) => !submittedOrderSubmissionMap.has(Number(b.id))
+            );
+
+            const toggleSelectAllFiltered = () => {
+              if (filteredBillIds.length === 0) return;
+              if (allFilteredChecked) {
+                const dropSet = new Set(filteredBillIds);
+                setSelectedPosBillIds((prev) =>
+                  prev.filter((id) => !dropSet.has(Number(id)))
+                );
+              } else {
+                setSelectedPosBillIds((prev) => {
+                  const next = new Set(prev.map(Number));
+                  filteredBillIds.forEach((id) => next.add(id));
+                  return Array.from(next);
+                });
+              }
+            };
+
+            const toggleSinglePosBill = (billId: number) => {
+              const numId = Number(billId);
+              setSelectedPosBillIds((prev) =>
+                prev.includes(numId)
+                  ? prev.filter((id) => id !== numId)
+                  : [...prev, numId]
+              );
+            };
+
+            const selectOnlyUnsubmittedFiltered = () => {
+              setSelectedPosBillIds(
+                unsubmittedFilteredBills.map((b) => Number(b.id))
+              );
+            };
+
+            const getDefaultWeekRangeLabel = () => {
+              if (startDate && endDate) {
+                return `${formatThaiDateFromDateKey(startDate)} - ${formatThaiDateFromDateKey(endDate)}`;
+              }
+              const wb = getSunSatWeekBounds(new Date());
+              return `${formatThaiDateFromDateKey(wb.startKey)} - ${formatThaiDateFromDateKey(wb.endKey)}`;
+            };
+
+            const openWeeklyPosSubmitModal = (
+              targetSubId: number | null = null
+            ) => {
+              setWeeklyPosTargetSubmissionId(targetSubId);
+              setWeeklyPosModalSearch('');
+              setWeeklyPosNote('');
+              if (targetSubId) {
+                const sub = weeklyPosSaleSubmissions.find(
+                  (s) => Number(s.id) === Number(targetSubId)
+                );
+                setWeeklyPosWeekLabel(sub?.weekLabel || getDefaultWeekRangeLabel());
+                setWeeklyPosModalScope(
+                  selectedPosOrders.length > 0
+                    ? 'selected'
+                    : allUnsubmittedPermittedBills.length > 0
+                      ? 'unsubmitted'
+                      : 'all_permitted'
+                );
+              } else {
+                setWeeklyPosWeekLabel(getDefaultWeekRangeLabel());
+                if (selectedPosOrders.length > 0) {
+                  setWeeklyPosModalScope('selected');
+                } else if (filteredPaidBills.length > 0) {
+                  setWeeklyPosModalScope('filtered');
+                } else {
+                  setWeeklyPosModalScope('unsubmitted');
+                }
+              }
+              setShowWeeklyPosSubmitModal(true);
+            };
+
+            const selectedPosStoreRevenue = selectedPosOrders.reduce(
+              (s, o) => s + splitShopOrderRevenue(o).posStoreRevenue,
+              0
+            );
+            const selectedPosMemberRevenue = selectedPosOrders.reduce(
+              (s, o) => s + splitShopOrderRevenue(o).memberTotalRevenue,
+              0
+            );
+            const selectedPosGrandTotal = selectedPosOrders.reduce(
+              (s, o) => s + Number(o.grandTotal || 0),
+              0
+            );
+
+            const scopedWeeklySubmissions = (
+              weeklyPosSaleSubmissions || []
+            ).filter((sub) => {
+              if (effectiveStoreFilter === 'all') {
+                return (
+                  sub.storeId === 'all' ||
+                  targetStoreIds.has(sub.storeId) ||
+                  (sub.storeBreakdown || []).some((st) =>
+                    targetStoreIds.has(st.storeId)
+                  )
+                );
+              }
+              return (
+                sub.storeId === effectiveStoreFilter ||
+                (sub.storeBreakdown || []).some(
+                  (st) => st.storeId === effectiveStoreFilter
+                )
+              );
+            });
+
+            return (
+              <div className="space-y-6">
+                <div className="bg-[#fffdf8] rounded-3xl border border-amber-300/70 p-6 shadow-xs space-y-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <h3 className="font-extrabold text-lg text-red-950">
+                        ประวัติบิลที่รับชำระเงินแล้ว (POS)
+                      </h3>
+                      <p className="text-xs text-stone-500">
+                        พบ {filteredPaidBills.length} บิล ตามช่วงวันที่ ร้านค้า และรายชื่อที่เลือก
+                        {unsubmittedFilteredBills.length > 0 && (
+                          <span className="ml-1.5 font-bold text-amber-700">
+                            · ยังไม่ส่งยอด {unsubmittedFilteredBills.length} บิล
+                          </span>
+                        )}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {unsubmittedFilteredBills.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={selectOnlyUnsubmittedFiltered}
+                          className="px-3.5 py-2.5 rounded-2xl bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-300 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                        >
+                          <CheckCircle2 className="w-4 h-4 text-amber-700" />
+                          <span>
+                            เลือกเฉพาะยังไม่ส่งยอด ({unsubmittedFilteredBills.length})
+                          </span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => openWeeklyPosSubmitModal(null)}
+                        className="px-4 py-2.5 rounded-2xl bg-red-800 hover:bg-red-900 text-amber-100 border border-amber-400/60 text-xs font-extrabold inline-flex items-center gap-2 shadow-sm cursor-pointer transition-colors"
+                      >
+                        <Send className="w-4 h-4 text-amber-300" />
+                        <span>
+                          ส่งยอดขาย POS ประจำสัปดาห์
+                          {selectedPosOrders.length > 0
+                            ? ` (${selectedPosOrders.length} บิลที่เลือก)`
+                            : ''}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Summary Pills */}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="px-3 py-1.5 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 text-xs font-extrabold tabular-nums">
+                      ต้นทุนถุงจาก POS: -{formatMoney(totalPosBagCost)} ฿
+                    </span>
+                    <span className="px-3 py-1.5 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 text-xs font-extrabold tabular-nums">
+                      ส่วนลดรวม: -{formatMoney(totalPosDiscounts)} ฿
+                    </span>
+                    <span className="px-3 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-extrabold tabular-nums">
+                      ยอดขาย POS ร้าน: {formatMoney(totalPosStoreOnlySales)} ฿
+                    </span>
+                    <span className="px-3 py-1.5 rounded-lg bg-red-950 text-amber-200 border border-amber-500/40 text-xs font-extrabold tabular-nums">
+                      ยอด Member แยก: {formatMoney(totalPosMemberSales)} ฿
+                    </span>
+                    <span className="px-3 py-1.5 rounded-lg bg-stone-100 text-stone-800 border border-stone-200 text-xs font-extrabold tabular-nums">
+                      รวมยอดบิลทั้งหมด: {formatMoney(totalPosSales)} ฿
+                    </span>
+                  </div>
+
+                  {/* Selection Control Toolbar */}
+                  <div className="rounded-2xl bg-amber-50/80 border border-amber-300/80 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          ref={(el) => {
+                            if (el) el.indeterminate = someFilteredChecked;
+                          }}
+                          checked={allFilteredChecked}
+                          disabled={filteredPaidBills.length === 0}
+                          onChange={toggleSelectAllFiltered}
+                          className="w-4 h-4 rounded border-amber-500 text-red-800 focus:ring-amber-500 cursor-pointer accent-red-800"
+                        />
+                        <span className="text-xs font-extrabold text-red-950">
+                          ติ๊กทั้งหมด ({filteredPaidBills.length} บิลที่แสดง)
+                        </span>
+                      </label>
+                      {selectedPosOrders.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedPosBillIds([])}
+                          className="px-2.5 py-1 rounded-lg bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 text-[11px] font-bold cursor-pointer"
+                        >
+                          ล้างที่ติ๊กทั้งหมด ({selectedPosOrders.length})
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      {selectedPosOrders.length > 0 ? (
+                        <>
+                          <span className="font-extrabold text-red-950 tabular-nums">
+                            เลือกแล้ว {selectedPosOrders.length} บิล
+                          </span>
+                          <span className="text-stone-400">|</span>
+                          <span className="font-bold text-emerald-700 tabular-nums">
+                            POS ร้าน {formatMoney(selectedPosStoreRevenue)} ฿
+                          </span>
+                          {selectedPosMemberRevenue > 0 && (
+                            <>
+                              <span className="text-stone-400">·</span>
+                              <span className="font-bold text-red-900 tabular-nums">
+                                Member {formatMoney(selectedPosMemberRevenue)} ฿
                               </span>
-                            </td>
-                            <td className="py-2.5 px-2 font-semibold text-slate-700">
-                              {b.storeName}
-                            </td>
-                            <td className="py-2.5 px-2 font-bold text-slate-900">
-                              {b.customerName}
-                            </td>
-                            <td className="py-2.5 px-2 text-slate-600 font-semibold">
-                              {b.staffName || '—'}
-                            </td>
-                            <td className="py-2.5 px-2 text-slate-600 max-w-xs">
-                              <div>
-                                {(b.items || [])
-                                  .map((i) => `${i.name} ×${i.qty}`)
-                                  .join(', ')}
-                              </div>
-                              {ordBagCount > 0 && (
-                                <span className="inline-block mt-1 mr-1 px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 font-bold text-[10px]">
-                                  ถุง (ใบละ {BAG_UNIT_PRICE}) × {ordBagCount} ใบ (+{formatMoney(ordBagCost)} ฿ ในบิล · ต้นทุนร้าน -{formatMoney(ordBagCost)} ฿)
-                                </span>
-                              )}
-                              {billSplit.memberTotalRevenue > 0 && (
-                                <span className="inline-block mt-1 px-2 py-0.5 rounded-md bg-red-950 text-amber-200 font-bold text-[10px] tabular-nums">
-                                  Member แยกบัญชี +{formatMoney(billSplit.memberTotalRevenue)} ฿ (ไม่รวมยอด POS ร้าน &amp; Quest)
-                                </span>
-                              )}
-                            </td>
-                            <td className="py-2.5 px-2 text-right text-rose-600 font-bold whitespace-nowrap tabular-nums">
-                              -{formatMoney(Number(b.discountAmount || 0))} ฿
-                            </td>
-                            <td className="py-2.5 px-2 text-right font-extrabold text-emerald-700 whitespace-nowrap tabular-nums">
-                              <div>{formatMoney(Number(b.grandTotal || 0))} ฿</div>
-                              {billSplit.memberTotalRevenue > 0 && (
-                                <div className="text-[10px] font-semibold text-stone-500">
-                                  POS ร้าน {formatMoney(billSplit.posStoreRevenue)} ฿ · Member {formatMoney(billSplit.memberTotalRevenue)} ฿
-                                </div>
-                              )}
-                            </td>
-                            <td className="py-2.5 px-2 text-right">
-                              <div className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">
-                                {b.pendingDelete && (
-                                  <span className="px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 border border-rose-200 text-[10px] font-extrabold">
-                                    รออนุมัติลบ
-                                  </span>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => onEditShopOrder(b.id)}
-                                  className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-bold text-slate-700 cursor-pointer"
-                                >
-                                  แก้ไขบิล
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteBill(b)}
-                                  className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 font-bold text-rose-600 inline-flex items-center gap-1 cursor-pointer"
-                                  title="ลบบิล"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                  <span>{isFullAdmin ? 'ลบบิล' : b.pendingDelete ? 'รออนุมัติ' : 'แจ้งลบบิล'}</span>
-                                </button>
-                              </div>
+                            </>
+                          )}
+                          <span className="text-stone-400">·</span>
+                          <span className="font-extrabold text-stone-800 tabular-nums">
+                            รวมสุทธิ {formatMoney(selectedPosGrandTotal)} ฿
+                          </span>
+                        </>
+                      ) : (
+                        <span className="text-stone-500 font-semibold">
+                          ติ๊กเลือกบิลที่ต้องการส่งยอด หรือกด &quot;ส่งยอดขาย POS ประจำสัปดาห์&quot; เพื่อเลือก/ส่งบิลเพิ่มเติม
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-slate-200 text-xs font-bold uppercase text-slate-400">
+                          <th className="py-2.5 px-2 w-12">
+                            <label
+                              className="inline-flex items-center gap-1 cursor-pointer select-none"
+                              title="ติ๊กทั้งหมด"
+                            >
+                              <input
+                                type="checkbox"
+                                ref={(el) => {
+                                  if (el) el.indeterminate = someFilteredChecked;
+                                }}
+                                checked={allFilteredChecked}
+                                disabled={filteredPaidBills.length === 0}
+                                onChange={toggleSelectAllFiltered}
+                                className="w-4 h-4 rounded border-amber-500 text-red-800 focus:ring-amber-500 cursor-pointer accent-red-800"
+                              />
+                              <span className="text-[10px] font-extrabold text-slate-500">
+                                ทั้งหมด
+                              </span>
+                            </label>
+                          </th>
+                          <th className="py-2.5 px-2">เลขบิล / เวลา</th>
+                          <th className="py-2.5 px-2">ร้านค้า</th>
+                          <th className="py-2.5 px-2">ลูกค้า</th>
+                          <th className="py-2.5 px-2">พนักงานรับบิล</th>
+                          <th className="py-2.5 px-2">รายการ & ถุง</th>
+                          <th className="py-2.5 px-2 text-right">ส่วนลด</th>
+                          <th className="py-2.5 px-2 text-right">ยอดชำระสุทธิ</th>
+                          <th className="py-2.5 px-2 text-right">จัดการ</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 text-xs">
+                        {filteredPaidBills.length === 0 ? (
+                          <tr>
+                            <td colSpan={9} className="py-10 text-center text-slate-400">
+                              ไม่พบประวัติบิล POS Sale ที่ตรงกับเงื่อนไขที่เลือก
                             </td>
                           </tr>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
+                        ) : (
+                          filteredPaidBills.map((b) => {
+                            const ordBagCount = Number(b.bagCount || 0);
+                            const ordBagCost = Number(
+                              b.bagCost !== undefined
+                                ? b.bagCost
+                                : ordBagCount * BAG_UNIT_PRICE
+                            );
+                            const billSplit = splitShopOrderRevenue(b);
+                            const isChecked = selectedPosBillIdSet.has(Number(b.id));
+                            const billSubmissions =
+                              submittedOrderSubmissionMap.get(Number(b.id)) || [];
+                            return (
+                              <tr
+                                key={b.id}
+                                className={`transition-colors ${
+                                  isChecked
+                                    ? 'bg-amber-50/85 hover:bg-amber-100/60'
+                                    : 'hover:bg-slate-50'
+                                }`}
+                              >
+                                <td className="py-2.5 px-2 align-top">
+                                  <input
+                                    type="checkbox"
+                                    checked={isChecked}
+                                    onChange={() => toggleSinglePosBill(b.id)}
+                                    aria-label={`เลือกบิล ${b.billNo}`}
+                                    className="w-4 h-4 mt-0.5 rounded border-amber-500 text-red-800 focus:ring-amber-500 cursor-pointer accent-red-800"
+                                  />
+                                </td>
+                                <td className="py-2.5 px-2 font-bold text-slate-900 whitespace-nowrap">
+                                  <div>
+                                    {b.billNo}{' '}
+                                    <span className="text-slate-400 font-normal">
+                                      ({b.createdTime || ''})
+                                    </span>
+                                  </div>
+                                  <div className="mt-1">
+                                    {billSubmissions.length > 0 ? (
+                                      <span
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-extrabold"
+                                        title={billSubmissions
+                                          .map((s) => s.weekLabel)
+                                          .join(', ')}
+                                      >
+                                        <CheckCircle2 className="w-3 h-3" />
+                                        ส่งยอดแล้ว ({billSubmissions[0].weekLabel})
+                                      </span>
+                                    ) : (
+                                      <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-bold">
+                                        ยังไม่ส่งยอด
+                                      </span>
+                                    )}
+                                  </div>
+                                </td>
+                                <td className="py-2.5 px-2 font-semibold text-slate-700">
+                                  {b.storeName}
+                                </td>
+                                <td className="py-2.5 px-2 font-bold text-slate-900">
+                                  {b.customerName}
+                                </td>
+                                <td className="py-2.5 px-2 text-slate-600 font-semibold">
+                                  {b.staffName || '—'}
+                                </td>
+                                <td className="py-2.5 px-2 text-slate-600 max-w-xs">
+                                  <div>
+                                    {(b.items || [])
+                                      .map((i) => `${i.name} ×${i.qty}`)
+                                      .join(', ')}
+                                  </div>
+                                  {ordBagCount > 0 && (
+                                    <span className="inline-block mt-1 mr-1 px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 font-bold text-[10px]">
+                                      ถุง (ใบละ {BAG_UNIT_PRICE}) × {ordBagCount} ใบ (+{formatMoney(ordBagCost)} ฿ ในบิล · ต้นทุนร้าน -{formatMoney(ordBagCost)} ฿)
+                                    </span>
+                                  )}
+                                  {billSplit.memberTotalRevenue > 0 && (
+                                    <span className="inline-block mt-1 px-2 py-0.5 rounded-md bg-red-950 text-amber-200 font-bold text-[10px] tabular-nums">
+                                      Member แยกบัญชี +{formatMoney(billSplit.memberTotalRevenue)} ฿ (ไม่รวมยอด POS ร้าน &amp; Quest)
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-2 text-right text-rose-600 font-bold whitespace-nowrap tabular-nums">
+                                  -{formatMoney(Number(b.discountAmount || 0))} ฿
+                                </td>
+                                <td className="py-2.5 px-2 text-right font-extrabold text-emerald-700 whitespace-nowrap tabular-nums">
+                                  <div>{formatMoney(Number(b.grandTotal || 0))} ฿</div>
+                                  {billSplit.memberTotalRevenue > 0 && (
+                                    <div className="text-[10px] font-semibold text-stone-500">
+                                      POS ร้าน {formatMoney(billSplit.posStoreRevenue)} ฿ · Member {formatMoney(billSplit.memberTotalRevenue)} ฿
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-2 text-right">
+                                  <div className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">
+                                    {b.pendingDelete && (
+                                      <span className="px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 border border-rose-200 text-[10px] font-extrabold">
+                                        รออนุมัติลบ
+                                      </span>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => onEditShopOrder(b.id)}
+                                      className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-bold text-slate-700 cursor-pointer"
+                                    >
+                                      แก้ไขบิล
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteBill(b)}
+                                      className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 font-bold text-rose-600 inline-flex items-center gap-1 cursor-pointer"
+                                      title="ลบบิล"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                      <span>{isFullAdmin ? 'ลบบิล' : b.pendingDelete ? 'รออนุมัติ' : 'แจ้งลบบิล'}</span>
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {/* History of Weekly POS Sales Submissions */}
+                <div className="bg-[#fffdf8] rounded-3xl border border-amber-300/70 p-6 shadow-xs space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h3 className="font-extrabold text-lg text-red-950 flex items-center gap-2">
+                        <Receipt className="w-5 h-5 text-amber-600" />
+                        <span>
+                          ประวัติการส่งยอดขาย POS ประจำสัปดาห์ ({scopedWeeklySubmissions.length} รอบ)
+                        </span>
+                      </h3>
+                      <p className="text-xs text-stone-500">
+                        สามารถกด &quot;+ เลือกบิลส่งเพิ่มเติม&quot; เพื่อเพิ่มบิลตกหล่นเข้ารอบที่ส่งแล้ว หรือเปิดดู/คัดลอกรูปสรุปส่งไลน์ได้ทันที
+                      </p>
+                    </div>
+                  </div>
+
+                  {scopedWeeklySubmissions.length === 0 ? (
+                    <div className="rounded-2xl border border-dashed border-amber-300 bg-amber-50/40 py-8 text-center text-xs text-stone-500 font-semibold">
+                      ยังไม่มีประวัติการส่งยอดขาย POS ประจำสัปดาห์ — ติ๊กเลือกบิลด้านบนแล้วกด &quot;ส่งยอดขาย POS ประจำสัปดาห์&quot; ได้เลย
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {scopedWeeklySubmissions.map((sub) => (
+                        <div
+                          key={sub.id}
+                          className="rounded-2xl border border-amber-200 bg-white p-4 shadow-xs space-y-3"
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-3">
+                            <div className="space-y-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="px-2.5 py-0.5 rounded-lg bg-[#240707] text-amber-300 text-xs font-extrabold">
+                                  {sub.weekLabel}
+                                </span>
+                                <span className="px-2.5 py-0.5 rounded-lg bg-amber-100 text-amber-900 text-xs font-bold">
+                                  {sub.storeName}
+                                </span>
+                                <span className="px-2.5 py-0.5 rounded-lg bg-emerald-100 text-emerald-800 text-xs font-extrabold tabular-nums">
+                                  {sub.billCount} บิล
+                                </span>
+                                {sub.hasAdditionalBills && (
+                                  <span className="px-2.5 py-0.5 rounded-lg bg-sky-100 text-sky-800 border border-sky-200 text-[11px] font-bold">
+                                    มีส่งบิลเพิ่มเติมโดย {sub.lastAddedBy || '-'} ({sub.lastAddedAt || ''})
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[11px] text-stone-500 font-semibold">
+                                ส่งยอดโดย <span className="text-stone-800 font-bold">{sub.submittedBy}</span> · เมื่อ {sub.submittedAt}
+                                {sub.note ? (
+                                  <span className="ml-2 text-amber-800">
+                                    · หมายเหตุ: {sub.note}
+                                  </span>
+                                ) : null}
+                              </p>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => openWeeklyPosSubmitModal(sub.id)}
+                                className="px-3 py-1.5 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-300 text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>เลือกบิลส่งเพิ่มเติม</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onPreviewWeeklyPosSaleImage(sub)}
+                                className="px-3 py-1.5 rounded-xl bg-red-800 hover:bg-red-900 text-amber-100 text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <ImageIcon className="w-3.5 h-3.5 text-amber-300" />
+                                <span>ดูรูปสรุป &amp; คัดลอกรูป</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeletePosSubmission(sub)}
+                                className="px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                                title="ลบประวัตินี้"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>ลบ</span>
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
+                            <div className="rounded-xl bg-emerald-50/80 border border-emerald-200 px-3 py-2">
+                              <div className="text-[10px] font-bold text-emerald-700">
+                                ยอดขาย POS ร้าน
+                              </div>
+                              <div className="font-extrabold text-emerald-900 tabular-nums">
+                                {formatMoney(sub.posStoreRevenue)} ฿
+                              </div>
+                            </div>
+                            <div className="rounded-xl bg-red-950 text-amber-100 border border-amber-500/40 px-3 py-2">
+                              <div className="text-[10px] font-bold text-amber-300">
+                                ยอด Member แยก
+                              </div>
+                              <div className="font-extrabold tabular-nums">
+                                {formatMoney(sub.memberRevenue)} ฿
+                              </div>
+                            </div>
+                            <div className="rounded-xl bg-rose-50/80 border border-rose-200 px-3 py-2">
+                              <div className="text-[10px] font-bold text-rose-700">
+                                ส่วนลดรวม
+                              </div>
+                              <div className="font-extrabold text-rose-800 tabular-nums">
+                                -{formatMoney(sub.discountAmount)} ฿
+                              </div>
+                            </div>
+                            <div className="rounded-xl bg-amber-50/80 border border-amber-200 px-3 py-2">
+                              <div className="text-[10px] font-bold text-amber-800">
+                                ค่าถุง ({sub.bagCount} ใบ)
+                              </div>
+                              <div className="font-extrabold text-amber-900 tabular-nums">
+                                {formatMoney(sub.bagCost)} ฿
+                              </div>
+                            </div>
+                            <div className="rounded-xl bg-stone-100 border border-stone-300 px-3 py-2">
+                              <div className="text-[10px] font-bold text-stone-600">
+                                ยอดชำระสุทธิรวม
+                              </div>
+                              <div className="font-extrabold text-red-950 tabular-nums">
+                                {formatMoney(sub.grandTotal)} ฿
+                              </div>
+                            </div>
+                          </div>
+
+                          {Array.isArray(sub.storeBreakdown) &&
+                            sub.storeBreakdown.length > 0 && (
+                              <div className="flex flex-wrap gap-1.5">
+                                {sub.storeBreakdown.map((sb) => (
+                                  <span
+                                    key={sb.storeId}
+                                    className="px-2.5 py-1 rounded-lg bg-stone-50 border border-stone-200 text-[11px] font-semibold text-stone-700 tabular-nums"
+                                  >
+                                    {sb.storeName}: {sb.billCount} บิล · POS {formatMoney(sb.posStoreRevenue)} ฿
+                                    {sb.memberRevenue > 0
+                                      ? ` · Member ${formatMoney(sb.memberRevenue)} ฿`
+                                      : ''}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+
+                          {Array.isArray(sub.billNos) && sub.billNos.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-stone-100">
+                              <span className="text-[11px] font-bold text-stone-500 mr-1">
+                                เลขบิลที่ส่ง:
+                              </span>
+                              {sub.billNos.slice(0, 24).map((bno, idx) => (
+                                <span
+                                  key={`${bno}-${idx}`}
+                                  className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-bold tabular-nums"
+                                >
+                                  {bno}
+                                </span>
+                              ))}
+                              {sub.billNos.length > 24 && (
+                                <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 text-[10px] font-extrabold">
+                                  + อีก {sub.billNos.length - 24} บิล
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* ==================== TAB 3: BILL STOCK ==================== */}
           {activeTab === 'bill_stock' && (
@@ -2868,7 +3583,26 @@ export const PnLView: React.FC<PnLViewProps> = ({
           )}
 
           {/* ==================== TAB 5: WEEKLY PROFIT SHARE (ADMIN ONLY) ==================== */}
-          {activeTab === 'weekly_share' && isFullAdmin && (
+          {activeTab === 'weekly_share' && isFullAdmin && (() => {
+            const ruleStoreIds = new Set(
+              effectiveShareRules.map((r) => r.storeId)
+            );
+            const weeklyUnsubmittedOrders = (shopOrders || []).filter(
+              (o) =>
+                ruleStoreIds.has(o.storeId) &&
+                o.status === 'paid' &&
+                !submittedOrderSubmissionMap.has(Number(o.id)) &&
+                isIsoInDateRange(o.paidAt || o.createdAt, startDate, endDate)
+            );
+            const weeklyUnsubmittedPosRev = weeklyUnsubmittedOrders.reduce(
+              (s, o) => s + splitShopOrderRevenue(o).posStoreRevenue,
+              0
+            );
+            const weeklyUnsubmittedGrandTotal = weeklyUnsubmittedOrders.reduce(
+              (s, o) => s + Number(o.grandTotal || 0),
+              0
+            );
+            return (
             <div className="space-y-6">
               {/* Control Card: Configure Rules, Quick Add POS Store & Calculate Button */}
               <div className="bg-[#fffdf8] rounded-3xl border-2 border-amber-400/75 p-6 shadow-xs space-y-4">
@@ -2891,7 +3625,7 @@ export const PnLView: React.FC<PnLViewProps> = ({
                               ? `ถึง ${formatThaiDateFromDateKey(endDate)}`
                               : 'ทั้งหมดในระบบ'}
                       </strong>{' '}
-                      · เพิ่มร้านจากใน POS ตั้งค่าอัตราส่วนแบ่ง (%) และเลือกผู้รับเงินจากรายชื่อในระบบได้
+                      · คำนวณเฉพาะบิล POS ที่กดส่งยอดแล้วเท่านั้น · เพิ่มร้านจากใน POS ตั้งค่าอัตราส่วนแบ่ง (%) และเลือกผู้รับเงินจากรายชื่อในระบบได้
                     </p>
                   </div>
 
@@ -2937,6 +3671,25 @@ export const PnLView: React.FC<PnLViewProps> = ({
                     </button>
                   </div>
                 </div>
+
+                {weeklyUnsubmittedOrders.length > 0 && (
+                  <div className="rounded-2xl bg-amber-50 border border-amber-300 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 text-xs font-bold text-amber-950">
+                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                      <span>
+                        ช่วงวันที่นี้มีบิล POS ที่ยังไม่ได้ส่งยอด {weeklyUnsubmittedOrders.length} บิล (POS ร้าน {formatMoney(weeklyUnsubmittedPosRev)} ฿ · รวมบิล {formatMoney(weeklyUnsubmittedGrandTotal)} ฿) — ระบบจะไม่นำยอดบิลเหล่านี้มารวมในงบกำไรขาดทุน Week จนกว่าจะกดส่งยอด
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('pos_sale')}
+                      className="px-3 py-1.5 rounded-xl bg-red-800 hover:bg-red-900 text-amber-100 text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                    >
+                      <Send className="w-3.5 h-3.5 text-amber-300" />
+                      <span>ไปส่งยอด POS Sale</span>
+                    </button>
+                  </div>
+                )}
 
                 {/* Active POS Stores Bar + Quick Add POS Store */}
                 <div className="pt-3.5 border-t border-amber-200/80 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
@@ -3644,7 +4397,8 @@ export const PnLView: React.FC<PnLViewProps> = ({
                 );
               })()}
             </div>
-          )}
+            );
+          })()}
         </div>
       </div>
 
@@ -3846,6 +4600,611 @@ export const PnLView: React.FC<PnLViewProps> = ({
                   const targetId = confirmDeleteShare.id;
                   setConfirmDeleteShare(null);
                   onDeleteWeeklyProfitShare(targetId);
+                }}
+                className="px-5 py-2.5 rounded-xl bg-red-700 hover:bg-red-800 text-amber-100 border border-amber-400/50 text-xs font-extrabold cursor-pointer"
+              >
+                ยืนยันลบประวัติ
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Weekly POS Sale Submit & Additional Bills Modal */}
+      {showWeeklyPosSubmitModal && (() => {
+        const selectedSet = new Set(selectedPosBillIds);
+        const existingTargetSub = weeklyPosTargetSubmissionId
+          ? weeklyPosSaleSubmissions.find(
+              (s) => Number(s.id) === Number(weeklyPosTargetSubmissionId)
+            ) || null
+          : null;
+        const alreadyInTargetIds = new Set<number>(
+          (existingTargetSub?.orderIds || []).map(Number)
+        );
+
+        const baseScopeBills = (() => {
+          if (weeklyPosModalScope === 'filtered') return filteredPaidBills;
+          if (weeklyPosModalScope === 'unsubmitted') {
+            return allPermittedPaidBills.filter(
+              (b) => !submittedOrderSubmissionMap.has(Number(b.id))
+            );
+          }
+          if (weeklyPosModalScope === 'selected') {
+            return allPermittedPaidBills.filter((b) =>
+              selectedSet.has(Number(b.id))
+            );
+          }
+          return allPermittedPaidBills;
+        })();
+
+        const modalVisibleBills = baseScopeBills.filter((b) => {
+          if (!weeklyPosModalSearch.trim()) return true;
+          const q = weeklyPosModalSearch.trim().toLowerCase();
+          return (
+            String(b.billNo || '').toLowerCase().includes(q) ||
+            String(b.customerName || '').toLowerCase().includes(q) ||
+            String(b.staffName || '').toLowerCase().includes(q) ||
+            String(b.storeName || '').toLowerCase().includes(q)
+          );
+        });
+
+        const selectableModalBills = modalVisibleBills.filter(
+          (b) => !alreadyInTargetIds.has(Number(b.id))
+        );
+        const checkedSelectableCount = selectableModalBills.filter((b) =>
+          selectedSet.has(Number(b.id))
+        ).length;
+        const allModalChecked =
+          selectableModalBills.length > 0 &&
+          checkedSelectableCount === selectableModalBills.length;
+        const someModalChecked =
+          checkedSelectableCount > 0 && !allModalChecked;
+
+        const toggleAllInModal = () => {
+          if (selectableModalBills.length === 0) return;
+          const ids = selectableModalBills.map((b) => Number(b.id));
+          if (allModalChecked) {
+            const drop = new Set(ids);
+            setSelectedPosBillIds((prev) =>
+              prev.filter((id) => !drop.has(Number(id)))
+            );
+          } else {
+            setSelectedPosBillIds((prev) => {
+              const next = new Set(prev.map(Number));
+              ids.forEach((id) => next.add(id));
+              return Array.from(next);
+            });
+          }
+        };
+
+        const chosenOrdersForSubmit = selectedPosBillIds
+          .map((id) => allPermittedPaidBillById.get(Number(id)))
+          .filter((o): o is ShopOrder => Boolean(o))
+          .filter((o) => !alreadyInTargetIds.has(Number(o.id)));
+
+        const chosenPosStoreRev = chosenOrdersForSubmit.reduce(
+          (s, o) => s + splitShopOrderRevenue(o).posStoreRevenue,
+          0
+        );
+        const chosenMemberRev = chosenOrdersForSubmit.reduce(
+          (s, o) => s + splitShopOrderRevenue(o).memberTotalRevenue,
+          0
+        );
+        const chosenDiscount = chosenOrdersForSubmit.reduce(
+          (s, o) => s + Number(o.discountAmount || 0),
+          0
+        );
+        const chosenBagCost = chosenOrdersForSubmit.reduce(
+          (s, o) =>
+            s +
+            Number(
+              o.bagCost !== undefined
+                ? o.bagCost
+                : Number(o.bagCount || 0) * BAG_UNIT_PRICE
+            ),
+          0
+        );
+        const chosenGrandTotal = chosenOrdersForSubmit.reduce(
+          (s, o) => s + Number(o.grandTotal || 0),
+          0
+        );
+
+        const handleConfirmWeeklyPosSubmit = async () => {
+          if (isSubmittingWeeklyPos || chosenOrdersForSubmit.length === 0) {
+            return;
+          }
+          setIsSubmittingWeeklyPos(true);
+          try {
+            const targetStoreName =
+              effectiveStoreFilter === 'all'
+                ? 'ทุกร้านค้า'
+                : targetStores[0]?.name || effectiveStoreFilter;
+            const ok = await onSubmitWeeklyPosSale({
+              orders: chosenOrdersForSubmit,
+              weekLabel: weeklyPosWeekLabel,
+              startDate,
+              endDate,
+              storeId: effectiveStoreFilter,
+              storeName: targetStoreName,
+              note: weeklyPosNote,
+              targetSubmissionId: existingTargetSub ? existingTargetSub.id : null,
+            });
+            if (ok) {
+              setSelectedPosBillIds([]);
+              setShowWeeklyPosSubmitModal(false);
+              setWeeklyPosTargetSubmissionId(null);
+              setWeeklyPosNote('');
+            }
+          } finally {
+            setIsSubmittingWeeklyPos(false);
+          }
+        };
+
+        const unsubmittedCount = allPermittedPaidBills.filter(
+          (b) => !submittedOrderSubmissionMap.has(Number(b.id))
+        ).length;
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#140303]/80 backdrop-blur-xs p-4">
+            <div className="bg-[#fffdf8] w-full max-w-3xl max-h-[92vh] rounded-3xl border-2 border-amber-400 shadow-2xl flex flex-col overflow-hidden">
+              <div className="px-6 py-4 bg-[#240707] text-amber-50 border-b border-amber-500/40 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-2xl bg-amber-500 text-red-950 flex items-center justify-center shrink-0">
+                    <Send className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-extrabold text-amber-200">
+                      {existingTargetSub
+                        ? 'เลือกบิลส่งเพิ่มเติม (ยอดขาย POS ประจำสัปดาห์)'
+                        : 'ส่งยอดขาย POS ประจำสัปดาห์'}
+                    </h3>
+                    <p className="text-xs text-amber-100/75">
+                      เลือกบิลที่ต้องการส่ง หรือกด &quot;ติ๊กทั้งหมด&quot; แล้วระบบจะสรุปยอดและสร้างรูปส่งไลน์ให้อัตโนมัติ
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowWeeklyPosSubmitModal(false)}
+                  className="p-1.5 rounded-xl text-amber-200/70 hover:bg-white/10 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="p-6 overflow-y-auto space-y-4">
+                {/* Mode Toggle: New Round vs Append to Existing Round */}
+                {weeklyPosSaleSubmissions.length > 0 && (
+                  <div className="rounded-2xl bg-amber-50/80 border border-amber-200 p-3 space-y-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setWeeklyPosTargetSubmissionId(null)}
+                        className={`px-3.5 py-2 rounded-xl text-xs font-extrabold cursor-pointer transition-colors ${
+                          !existingTargetSub
+                            ? 'bg-red-800 text-amber-100 shadow-xs'
+                            : 'bg-white text-stone-700 border border-stone-200 hover:bg-stone-50'
+                        }`}
+                      >
+                        ส่งยอดรอบใหม่
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setWeeklyPosTargetSubmissionId(
+                            weeklyPosTargetSubmissionId ||
+                              weeklyPosSaleSubmissions[0]?.id ||
+                              null
+                          )
+                        }
+                        className={`px-3.5 py-2 rounded-xl text-xs font-extrabold cursor-pointer transition-colors ${
+                          existingTargetSub
+                            ? 'bg-red-800 text-amber-100 shadow-xs'
+                            : 'bg-white text-stone-700 border border-stone-200 hover:bg-stone-50'
+                        }`}
+                      >
+                        ส่งบิลเพิ่มเติมเข้ารอบเดิม ({weeklyPosSaleSubmissions.length} รอบ)
+                      </button>
+                    </div>
+
+                    {existingTargetSub && (
+                      <div>
+                        <label className="block text-[11px] font-bold text-stone-600 mb-1">
+                          เลือกรอบส่งยอดที่จะเพิ่มบิลเข้าไป
+                        </label>
+                        <select
+                          value={existingTargetSub.id}
+                          onChange={(e) =>
+                            setWeeklyPosTargetSubmissionId(Number(e.target.value))
+                          }
+                          className="w-full rounded-xl border border-amber-300 bg-white px-3 py-2 text-xs font-bold text-red-950 focus:outline-none"
+                        >
+                          {weeklyPosSaleSubmissions.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.weekLabel} · {s.storeName} (มีแล้ว {s.billCount} บิล · {formatMoney(s.grandTotal)} ฿)
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Week Label & Note */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {!existingTargetSub ? (
+                    <div>
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <label className="text-[11px] font-extrabold text-red-950">
+                          ชื่อรอบสัปดาห์ / ช่วงวันที่ส่งยอด
+                        </label>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const wb = getSunSatWeekBounds(new Date());
+                              setWeeklyPosWeekLabel(
+                                `${formatThaiDateFromDateKey(wb.startKey)} - ${formatThaiDateFromDateKey(wb.endKey)}`
+                              );
+                            }}
+                            className="px-2 py-0.5 rounded-md bg-amber-100 hover:bg-amber-200 text-[10px] font-bold text-amber-900 cursor-pointer"
+                          >
+                            สัปดาห์นี้
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const wb = getPreviousSunSatWeekBounds(new Date());
+                              setWeeklyPosWeekLabel(
+                                `${formatThaiDateFromDateKey(wb.startKey)} - ${formatThaiDateFromDateKey(wb.endKey)}`
+                              );
+                            }}
+                            className="px-2 py-0.5 rounded-md bg-stone-100 hover:bg-stone-200 text-[10px] font-bold text-stone-700 cursor-pointer"
+                          >
+                            สัปดาห์ก่อน
+                          </button>
+                        </div>
+                      </div>
+                      <input
+                        type="text"
+                        value={weeklyPosWeekLabel}
+                        onChange={(e) => setWeeklyPosWeekLabel(e.target.value)}
+                        placeholder="เช่น สัปดาห์ 1 (1 - 7 ธ.ค. 69)"
+                        className="w-full rounded-xl border border-amber-300 bg-white px-3 py-2 text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-400"
+                      />
+                    </div>
+                  ) : (
+                    <div className="rounded-xl bg-sky-50 border border-sky-200 px-3 py-2 text-xs">
+                      <div className="font-extrabold text-sky-900">
+                        กำลังส่งเพิ่มเติมเข้ารอบ: {existingTargetSub.weekLabel}
+                      </div>
+                      <div className="text-[11px] text-sky-700 mt-0.5">
+                        มีบิลในรอบนี้แล้ว {existingTargetSub.billCount} บิล · ระบบจะคำนวณยอดรวมใหม่ให้อัตโนมัติ
+                      </div>
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="block text-[11px] font-extrabold text-red-950 mb-1">
+                      หมายเหตุเพิ่มเติม (ถ้ามี)
+                    </label>
+                    <input
+                      type="text"
+                      value={weeklyPosNote}
+                      onChange={(e) => setWeeklyPosNote(e.target.value)}
+                      placeholder="เช่น ส่งครบทุกร้านแล้ว / เพิ่มบิลค้างส่ง"
+                      className="w-full rounded-xl border border-amber-300 bg-white px-3 py-2 text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-400"
+                    />
+                  </div>
+                </div>
+
+                {/* Bill Picker Scope & Search */}
+                <div className="rounded-2xl border border-amber-300/80 bg-white overflow-hidden">
+                  <div className="p-3 bg-stone-50 border-b border-stone-200 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setWeeklyPosModalScope('unsubmitted')}
+                          className={`px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold cursor-pointer ${
+                            weeklyPosModalScope === 'unsubmitted'
+                              ? 'bg-[#240707] text-amber-300'
+                              : 'bg-white text-stone-600 border border-stone-200 hover:bg-stone-100'
+                          }`}
+                        >
+                          ยังไม่เคยส่งยอด ({unsubmittedCount})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setWeeklyPosModalScope('filtered')}
+                          className={`px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold cursor-pointer ${
+                            weeklyPosModalScope === 'filtered'
+                              ? 'bg-[#240707] text-amber-300'
+                              : 'bg-white text-stone-600 border border-stone-200 hover:bg-stone-100'
+                          }`}
+                        >
+                          ตามตัวกรองหน้าหลัก ({filteredPaidBills.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setWeeklyPosModalScope('selected')}
+                          className={`px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold cursor-pointer ${
+                            weeklyPosModalScope === 'selected'
+                              ? 'bg-[#240707] text-amber-300'
+                              : 'bg-white text-stone-600 border border-stone-200 hover:bg-stone-100'
+                          }`}
+                        >
+                          ที่ติ๊กไว้ ({chosenOrdersForSubmit.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setWeeklyPosModalScope('all_permitted')}
+                          className={`px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold cursor-pointer ${
+                            weeklyPosModalScope === 'all_permitted'
+                              ? 'bg-[#240707] text-amber-300'
+                              : 'bg-white text-stone-600 border border-stone-200 hover:bg-stone-100'
+                          }`}
+                        >
+                          ทั้งหมดในร้านที่มีสิทธิ์ ({allPermittedPaidBills.length})
+                        </button>
+                      </div>
+
+                      <div className="relative w-full sm:w-56">
+                        <Search className="w-3.5 h-3.5 text-stone-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          value={weeklyPosModalSearch}
+                          onChange={(e) => setWeeklyPosModalSearch(e.target.value)}
+                          placeholder="ค้นหาเลขบิล, ลูกค้า, ร้าน..."
+                          className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-stone-300 bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-400"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          ref={(el) => {
+                            if (el) el.indeterminate = someModalChecked;
+                          }}
+                          checked={allModalChecked}
+                          disabled={selectableModalBills.length === 0}
+                          onChange={toggleAllInModal}
+                          className="w-4 h-4 rounded border-amber-500 text-red-800 focus:ring-amber-500 cursor-pointer accent-red-800"
+                        />
+                        <span className="text-xs font-extrabold text-red-950">
+                          ติ๊กทั้งหมดในรายการนี้ ({selectableModalBills.length} บิล)
+                        </span>
+                      </label>
+
+                      {selectedPosBillIds.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedPosBillIds([])}
+                          className="text-[11px] font-bold text-rose-600 hover:underline cursor-pointer"
+                        >
+                          ล้างที่ติ๊กทั้งหมด
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="max-h-64 overflow-y-auto divide-y divide-stone-100">
+                    {modalVisibleBills.length === 0 ? (
+                      <div className="py-8 text-center text-xs text-stone-400 font-semibold">
+                        ไม่พบบิลในหมวดที่เลือก
+                      </div>
+                    ) : (
+                      modalVisibleBills.map((b) => {
+                        const isAlreadyInTarget = alreadyInTargetIds.has(
+                          Number(b.id)
+                        );
+                        const isChecked =
+                          isAlreadyInTarget || selectedSet.has(Number(b.id));
+                        const otherSubs =
+                          submittedOrderSubmissionMap.get(Number(b.id)) || [];
+                        const billSplit = splitShopOrderRevenue(b);
+                        return (
+                          <label
+                            key={b.id}
+                            className={`flex items-center justify-between gap-3 px-4 py-2.5 text-xs ${
+                              isAlreadyInTarget
+                                ? 'bg-slate-50 opacity-65 cursor-not-allowed'
+                                : isChecked
+                                  ? 'bg-amber-50/75 hover:bg-amber-100/60 cursor-pointer'
+                                  : 'hover:bg-stone-50 cursor-pointer'
+                            }`}
+                          >
+                            <div className="flex items-start gap-2.5 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                disabled={isAlreadyInTarget}
+                                onChange={() => {
+                                  if (isAlreadyInTarget) return;
+                                  const numId = Number(b.id);
+                                  setSelectedPosBillIds((prev) =>
+                                    prev.includes(numId)
+                                      ? prev.filter((id) => id !== numId)
+                                      : [...prev, numId]
+                                  );
+                                }}
+                                className="w-4 h-4 mt-0.5 rounded border-amber-500 text-red-800 focus:ring-amber-500 accent-red-800"
+                              />
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="font-extrabold text-slate-900">
+                                    {b.billNo}
+                                  </span>
+                                  <span className="px-1.5 py-0.5 rounded bg-stone-100 text-stone-700 text-[10px] font-bold">
+                                    {b.storeName}
+                                  </span>
+                                  {isAlreadyInTarget ? (
+                                    <span className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 text-[10px] font-extrabold">
+                                      อยู่ในรอบนี้แล้ว
+                                    </span>
+                                  ) : otherSubs.length > 0 ? (
+                                    <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                                      ส่งแล้ว ({otherSubs[0].weekLabel})
+                                    </span>
+                                  ) : (
+                                    <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
+                                      ยังไม่ส่งยอด
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[11px] text-stone-500 truncate">
+                                  ลูกค้า: {b.customerName} · รับบิล: {b.staffName || '-'} · {b.createdTime || ''}
+                                </div>
+                              </div>
+                            </div>
+                            <div className="text-right shrink-0 tabular-nums">
+                              <div className="font-extrabold text-emerald-700">
+                                {formatMoney(Number(b.grandTotal || 0))} ฿
+                              </div>
+                              {billSplit.memberTotalRevenue > 0 && (
+                                <div className="text-[10px] text-stone-500 font-semibold">
+                                  POS {formatMoney(billSplit.posStoreRevenue)} ฿ · Mem {formatMoney(billSplit.memberTotalRevenue)} ฿
+                                </div>
+                              )}
+                            </div>
+                          </label>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+
+                {/* Live Summary */}
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
+                  <div className="rounded-xl bg-[#240707] text-amber-100 px-3 py-2">
+                    <div className="text-[10px] text-amber-300/80 font-bold">
+                      {existingTargetSub ? 'บิลที่เลือกเพิ่ม' : 'บิลที่เลือกส่ง'}
+                    </div>
+                    <div className="font-extrabold text-sm tabular-nums">
+                      {chosenOrdersForSubmit.length} บิล
+                      {existingTargetSub
+                        ? ` (รวม ${existingTargetSub.billCount + chosenOrdersForSubmit.length})`
+                        : ''}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2">
+                    <div className="text-[10px] text-emerald-700 font-bold">
+                      ยอดขาย POS ร้าน
+                    </div>
+                    <div className="font-extrabold text-emerald-900 tabular-nums">
+                      {formatMoney(chosenPosStoreRev)} ฿
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-red-50 border border-red-200 px-3 py-2">
+                    <div className="text-[10px] text-red-700 font-bold">
+                      ยอด Member แยก
+                    </div>
+                    <div className="font-extrabold text-red-900 tabular-nums">
+                      {formatMoney(chosenMemberRev)} ฿
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2">
+                    <div className="text-[10px] text-amber-800 font-bold">
+                      ส่วนลด / ค่าถุง
+                    </div>
+                    <div className="font-extrabold text-amber-950 tabular-nums">
+                      -{formatMoney(chosenDiscount)} / {formatMoney(chosenBagCost)}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-stone-100 border border-stone-300 px-3 py-2">
+                    <div className="text-[10px] text-stone-600 font-bold">
+                      รวมชำระสุทธิ
+                    </div>
+                    <div className="font-extrabold text-red-950 tabular-nums">
+                      {formatMoney(chosenGrandTotal)} ฿
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="px-6 py-4 bg-stone-50 border-t border-stone-200 flex flex-wrap items-center justify-between gap-3">
+                <p className="text-[11px] font-semibold text-stone-500">
+                  {chosenOrdersForSubmit.length > 500
+                    ? 'จำกัดสูงสุด 500 บิลต่อ 1 รอบส่งยอด กรุณาลดจำนวนบิลหรือแยกส่งรอบใหม่'
+                    : 'กดยืนยันเพื่อบันทึกประวัติลงระบบและสร้างรูปสรุปยอดขาย POS ประจำสัปดาห์'}
+                </p>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowWeeklyPosSubmitModal(false)}
+                    className="px-4 py-2.5 rounded-xl bg-stone-200 hover:bg-stone-300 text-stone-700 text-xs font-bold cursor-pointer"
+                  >
+                    ยกเลิก
+                  </button>
+                  <button
+                    type="button"
+                    disabled={
+                      isSubmittingWeeklyPos ||
+                      chosenOrdersForSubmit.length === 0 ||
+                      chosenOrdersForSubmit.length > 500
+                    }
+                    onClick={handleConfirmWeeklyPosSubmit}
+                    className="px-5 py-2.5 rounded-xl bg-red-800 hover:bg-red-900 disabled:opacity-50 disabled:cursor-not-allowed text-amber-100 border border-amber-400/60 text-xs font-extrabold inline-flex items-center gap-2 cursor-pointer shadow-sm"
+                  >
+                    <Send className="w-4 h-4 text-amber-300" />
+                    <span>
+                      {isSubmittingWeeklyPos
+                        ? 'กำลังบันทึก...'
+                        : existingTargetSub
+                          ? `ยืนยันส่งบิลเพิ่มเติม (${chosenOrdersForSubmit.length} บิล)`
+                          : `ยืนยันส่งยอดขาย POS (${chosenOrdersForSubmit.length} บิล)`}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Confirm Delete Weekly POS Sale Submission Modal */}
+      {confirmDeletePosSubmission && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#140303]/80 backdrop-blur-xs p-4">
+          <div className="bg-[#fffdf8] w-full max-w-md rounded-3xl border-2 border-red-400 p-6 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-red-100 text-red-700 border border-red-200 flex items-center justify-center shrink-0">
+                  <Trash2 className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-extrabold text-red-950">
+                    ยืนยันการลบประวัติส่งยอดขาย POS
+                  </h3>
+                  <p className="text-xs text-stone-500">
+                    {confirmDeletePosSubmission.weekLabel} · {confirmDeletePosSubmission.storeName} ({confirmDeletePosSubmission.billCount} บิล)
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConfirmDeletePosSubmission(null)}
+                className="p-1.5 rounded-xl text-stone-400 hover:bg-red-50 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDeletePosSubmission(null)}
+                className="px-4 py-2.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 text-xs font-bold cursor-pointer"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const targetId = confirmDeletePosSubmission.id;
+                  setConfirmDeletePosSubmission(null);
+                  onDeleteWeeklyPosSale(targetId);
                 }}
                 className="px-5 py-2.5 rounded-xl bg-red-700 hover:bg-red-800 text-amber-100 border border-amber-400/50 text-xs font-extrabold cursor-pointer"
               >

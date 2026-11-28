@@ -50,6 +50,7 @@ import {
   POS_MEMBER_MENUS,
   PRESET_STAFF_DIRECTORY,
   buildStockReceiptCanvasDataUrl,
+  buildWeeklyPosSaleReceiptCanvasDataUrl,
   calculateStockTaxSummary,
   calculateWeeklyBaseSalary,
   copyImageDataUrlToClipboard,
@@ -74,6 +75,7 @@ import {
   sanitizeGoldTaelConfig,
   sanitizeRolePaymentRule,
   sanitizeStoreQuestConfig,
+  splitShopOrderRevenue,
   unlockAudioContext,
 } from './data/catalogs';
 import firebaseConfig from '../firebase-applet-config.json';
@@ -140,6 +142,8 @@ import type {
   ToastItem,
   TropicalSetMenu,
   WangdynastyTab,
+  WeeklyPosSaleStoreEntry,
+  WeeklyPosSaleSubmission,
   WeeklyProfitShare,
 } from './types';
 
@@ -255,6 +259,7 @@ function createDefaultState(): AppState {
     adminNotifications: [],
     bagLogs: [],
     weeklyProfitShares: [],
+    weeklyPosSaleSubmissions: [],
     weeklyShareRules: getDefaultWeeklyShareRuleConfigs(),
     rolePaymentRules: getDefaultRolePaymentRules(),
     questConfigs: getDefaultQuestConfigs(),
@@ -345,6 +350,7 @@ export default function App() {
   const customStockDocIdsRef = useRef<Map<string, string>>(new Map());
   const bagLogDocIdsRef = useRef<Map<number, string>>(new Map());
   const weeklyShareDocIdsRef = useRef<Map<number, string>>(new Map());
+  const weeklyPosSaleDocIdsRef = useRef<Map<number, string>>(new Map());
   const goldTaelRedemptionDocIdsRef = useRef<Map<number, string>>(new Map());
   const goldTaelQuestClaimDocIdsRef = useRef<Map<number, string>>(new Map());
   const goldTaelQuestSubmissionDocIdsRef = useRef<Map<number, string>>(new Map());
@@ -1473,6 +1479,33 @@ export default function App() {
             OperationType.LIST,
             'gold_tael_quest_submissions'
           )
+      )
+    );
+
+    // 21. Weekly POS Sale Submissions
+    unsubscribers.push(
+      onSnapshot(
+        query(
+          collection(db, 'weekly_pos_sales'),
+          where('workspaceId', '==', WORKSPACE_ID)
+        ),
+        (snap) => {
+          const idMap = new Map<number, string>();
+          const submissions: WeeklyPosSaleSubmission[] = snap.docs
+            .map((d) => {
+              const raw = d.data() as WeeklyPosSaleSubmission;
+              idMap.set(Number(raw.id), d.id);
+              return raw;
+            })
+            .sort((a, b) => Number(b.id) - Number(a.id));
+          weeklyPosSaleDocIdsRef.current = idMap;
+          setAppState((prev) => ({
+            ...prev,
+            weeklyPosSaleSubmissions: submissions,
+          }));
+        },
+        (error) =>
+          handleFirestoreError(error, OperationType.LIST, 'weekly_pos_sales')
       )
     );
 
@@ -5112,6 +5145,7 @@ export default function App() {
             stockDeleteLogs={appState.stockDeleteLogs}
             bagLogs={appState.bagLogs}
             weeklyProfitShares={appState.weeklyProfitShares}
+            weeklyPosSaleSubmissions={appState.weeklyPosSaleSubmissions}
             weeklyShareRules={appState.weeklyShareRules}
             users={appState.users}
             isFullAdmin={isFullAdmin}
@@ -5565,6 +5599,358 @@ export default function App() {
                   `weekly_profit_shares/${docId}`
                 );
               }
+            }}
+            onSubmitWeeklyPosSale={async (payload) => {
+              const incomingOrders = (payload.orders || []).filter(
+                (o) => o && o.status === 'paid'
+              );
+              if (incomingOrders.length === 0) {
+                showToast('กรุณาเลือกบิล POS อย่างน้อย 1 บิลก่อนกดส่งยอด', 'error');
+                return false;
+              }
+              const actorName =
+                String(appState.currentUser?.name || 'พนักงาน').trim().slice(0, 120) ||
+                'พนักงาน';
+              const now = new Date();
+              const nowDisplay = now
+                .toLocaleString('th-TH', {
+                  dateStyle: 'short',
+                  timeStyle: 'short',
+                })
+                .slice(0, 80);
+
+              const existingSub = payload.targetSubmissionId
+                ? appState.weeklyPosSaleSubmissions.find(
+                    (s) => Number(s.id) === Number(payload.targetSubmissionId)
+                  ) || null
+                : null;
+
+              const orderById = new Map<number, ShopOrder>();
+              (appState.shopOrders || []).forEach((o) => {
+                if (o.status === 'paid') {
+                  orderById.set(Number(o.id), o);
+                }
+              });
+
+              const combinedOrderIdSet = new Set<number>();
+              if (existingSub) {
+                (existingSub.orderIds || []).forEach((id) =>
+                  combinedOrderIdSet.add(Number(id))
+                );
+              }
+              let newlyAddedCount = 0;
+              incomingOrders.forEach((o) => {
+                const oid = Number(o.id);
+                if (!combinedOrderIdSet.has(oid)) {
+                  newlyAddedCount += 1;
+                }
+                combinedOrderIdSet.add(oid);
+                orderById.set(oid, o);
+              });
+
+              if (existingSub && newlyAddedCount === 0) {
+                showToast(
+                  'บิลที่เลือกทั้งหมดถูกรวมอยู่ในรอบส่งยอดนี้แล้ว (กรุณาเลือกบิลอื่นเพิ่มเติม)',
+                  'info'
+                );
+                return false;
+              }
+
+              if (combinedOrderIdSet.size > 500) {
+                showToast(
+                  'จำนวนบิลรวมต่อรอบส่งยอดสูงสุด 500 บิล กรุณาแยกส่งรอบใหม่',
+                  'error'
+                );
+                return false;
+              }
+
+              const combinedOrders = Array.from(combinedOrderIdSet)
+                .map((id) => orderById.get(id))
+                .filter((o): o is ShopOrder => Boolean(o))
+                .sort((a, b) => Number(b.id) - Number(a.id));
+
+              if (combinedOrders.length === 0) {
+                showToast('ไม่พบข้อมูลบิล POS ที่สามารถส่งยอดได้', 'error');
+                return false;
+              }
+
+              const billNos = combinedOrders.map((o, idx) =>
+                String(o.billNo || `BILL-${o.id || idx + 1}`).slice(0, 40)
+              );
+              const storeAgg = new Map<string, WeeklyPosSaleStoreEntry>();
+              let posStoreRevenue = 0;
+              let memberRevenue = 0;
+              let discountAmount = 0;
+              let bagCount = 0;
+              let bagCost = 0;
+              let grandTotal = 0;
+
+              combinedOrders.forEach((o) => {
+                const sp = splitShopOrderRevenue(o);
+                const ordBagCount = Math.max(0, Math.floor(Number(o.bagCount || 0)));
+                const ordBagCost = Math.max(
+                  0,
+                  Number(
+                    o.bagCost !== undefined ? o.bagCost : ordBagCount * BAG_UNIT_PRICE
+                  )
+                );
+                const ordDisc = Math.max(0, Number(o.discountAmount || 0));
+                const ordGrand = Math.max(0, Number(o.grandTotal || 0));
+
+                posStoreRevenue += sp.posStoreRevenue;
+                memberRevenue += sp.memberTotalRevenue;
+                discountAmount += ordDisc;
+                bagCount += ordBagCount;
+                bagCost += ordBagCost;
+                grandTotal += ordGrand;
+
+                const sid = String(o.storeId || 'unknown').slice(0, 64);
+                const sname = String(o.storeName || sid).slice(0, 120);
+                const cur = storeAgg.get(sid) || {
+                  storeId: sid,
+                  storeName: sname,
+                  billCount: 0,
+                  posStoreRevenue: 0,
+                  memberRevenue: 0,
+                  discountAmount: 0,
+                  bagCount: 0,
+                  bagCost: 0,
+                  grandTotal: 0,
+                };
+                cur.billCount += 1;
+                cur.posStoreRevenue += sp.posStoreRevenue;
+                cur.memberRevenue += sp.memberTotalRevenue;
+                cur.discountAmount += ordDisc;
+                cur.bagCount += ordBagCount;
+                cur.bagCost += ordBagCost;
+                cur.grandTotal += ordGrand;
+                storeAgg.set(sid, cur);
+              });
+
+              const storeBreakdown = Array.from(storeAgg.values()).map((st) => ({
+                ...st,
+                posStoreRevenue: Math.round(st.posStoreRevenue * 100) / 100,
+                memberRevenue: Math.round(st.memberRevenue * 100) / 100,
+                discountAmount: Math.round(st.discountAmount * 100) / 100,
+                bagCost: Math.round(st.bagCost * 100) / 100,
+                grandTotal: Math.round(st.grandTotal * 100) / 100,
+              }));
+
+              const safePosStoreRevenue = Math.round(posStoreRevenue * 100) / 100;
+              const safeMemberRevenue = Math.round(memberRevenue * 100) / 100;
+              const safeDiscountAmount = Math.round(discountAmount * 100) / 100;
+              const safeBagCost = Math.round(bagCost * 100) / 100;
+              const safeGrandTotal = Math.round(grandTotal * 100) / 100;
+
+              const cleanWeekLabel =
+                String(payload.weekLabel || '').trim().slice(0, 160) ||
+                'ยอดขาย POS ประจำสัปดาห์';
+              const cleanNote = String(payload.note || '').trim().slice(0, 240);
+              const distinctStoreNames = Array.from(
+                new Set(storeBreakdown.map((s) => s.storeName))
+              );
+              const resolvedStoreId =
+                storeBreakdown.length === 1
+                  ? storeBreakdown[0].storeId
+                  : String(payload.storeId || 'all').slice(0, 64) || 'all';
+              const resolvedStoreName =
+                distinctStoreNames.length === 1
+                  ? distinctStoreNames[0]
+                  : String(payload.storeName || `รวม ${distinctStoreNames.length} ร้าน`).slice(
+                      0,
+                      120
+                    );
+
+              try {
+                if (existingSub) {
+                  const docId =
+                    weeklyPosSaleDocIdsRef.current.get(existingSub.id) ||
+                    String(existingSub.id);
+                  const orderIds = combinedOrders.map((o) => Number(o.id));
+                  const mergedNote = cleanNote || existingSub.note || '';
+                  const updateFields: Record<string, unknown> = {
+                    orderIds,
+                    billNos,
+                    billCount: combinedOrders.length,
+                    posStoreRevenue: safePosStoreRevenue,
+                    memberRevenue: safeMemberRevenue,
+                    discountAmount: safeDiscountAmount,
+                    bagCount,
+                    bagCost: safeBagCost,
+                    grandTotal: safeGrandTotal,
+                    storeBreakdown,
+                    storeId: resolvedStoreId,
+                    storeName: resolvedStoreName,
+                    hasAdditionalBills: true,
+                    lastAddedBy: actorName,
+                    lastAddedAt: nowDisplay,
+                    updatedAt: serverTimestamp(),
+                  };
+                  if (mergedNote) {
+                    updateFields.note = mergedNote;
+                  }
+                  await updateDoc(doc(db, 'weekly_pos_sales', docId), updateFields);
+                  const imageUrl = buildWeeklyPosSaleReceiptCanvasDataUrl({
+                    weekLabel: existingSub.weekLabel,
+                    storeName: resolvedStoreName,
+                    submittedBy: existingSub.submittedBy,
+                    submittedAt: nowDisplay,
+                    billCount: combinedOrders.length,
+                    billNos,
+                    posStoreRevenue: safePosStoreRevenue,
+                    memberRevenue: safeMemberRevenue,
+                    discountAmount: safeDiscountAmount,
+                    bagCount,
+                    bagCost: safeBagCost,
+                    grandTotal: safeGrandTotal,
+                    note: mergedNote,
+                    hasAdditionalBills: true,
+                    storeBreakdown,
+                  });
+                  const copied = imageUrl
+                    ? await copyImageDataUrlToClipboard(imageUrl)
+                    : false;
+                  if (imageUrl) {
+                    setReceiptModalState({
+                      open: true,
+                      title: 'ส่งบิลเพิ่มเติมยอดขาย POS ประจำสัปดาห์แล้ว',
+                      subtitle: `${existingSub.weekLabel} · เพิ่มอีก ${newlyAddedCount} บิล (รวม ${combinedOrders.length} บิล)`,
+                      imageUrl,
+                      isPreviewConfirm: false,
+                    });
+                  }
+                  showToast(
+                    copied
+                      ? `เพิ่มอีก ${newlyAddedCount} บิลเข้ารอบ "${existingSub.weekLabel}" และคัดลอกรูปสรุปยอดแล้ว`
+                      : `เพิ่มอีก ${newlyAddedCount} บิลเข้ารอบ "${existingSub.weekLabel}" เรียบร้อยแล้ว`,
+                    'success'
+                  );
+                  return true;
+                }
+
+                const submissionId = createUniqueIntId();
+                const docId = String(submissionId);
+                const orderIds = combinedOrders.map((o) => Number(o.id));
+                const docPayload: Record<string, unknown> = {
+                  workspaceId: WORKSPACE_ID,
+                  id: submissionId,
+                  weekLabel: cleanWeekLabel,
+                  startDate: String(payload.startDate || '').slice(0, 32),
+                  endDate: String(payload.endDate || '').slice(0, 32),
+                  storeId: resolvedStoreId,
+                  storeName: resolvedStoreName,
+                  orderIds,
+                  billNos,
+                  billCount: combinedOrders.length,
+                  posStoreRevenue: safePosStoreRevenue,
+                  memberRevenue: safeMemberRevenue,
+                  discountAmount: safeDiscountAmount,
+                  bagCount,
+                  bagCost: safeBagCost,
+                  grandTotal: safeGrandTotal,
+                  storeBreakdown,
+                  hasAdditionalBills: false,
+                  submittedBy: actorName,
+                  submittedAt: nowDisplay,
+                  submittedAtIso: now.toISOString().slice(0, 64),
+                  actorUid: getStaffActorId(actorName),
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                };
+                if (cleanNote) {
+                  docPayload.note = cleanNote;
+                }
+                await setDoc(doc(db, 'weekly_pos_sales', docId), docPayload);
+                weeklyPosSaleDocIdsRef.current.set(submissionId, docId);
+                const imageUrl = buildWeeklyPosSaleReceiptCanvasDataUrl({
+                  weekLabel: cleanWeekLabel,
+                  storeName: resolvedStoreName,
+                  submittedBy: actorName,
+                  submittedAt: nowDisplay,
+                  billCount: combinedOrders.length,
+                  billNos,
+                  posStoreRevenue: safePosStoreRevenue,
+                  memberRevenue: safeMemberRevenue,
+                  discountAmount: safeDiscountAmount,
+                  bagCount,
+                  bagCost: safeBagCost,
+                  grandTotal: safeGrandTotal,
+                  note: cleanNote,
+                  hasAdditionalBills: false,
+                  storeBreakdown,
+                });
+                const copied = imageUrl
+                  ? await copyImageDataUrlToClipboard(imageUrl)
+                  : false;
+                if (imageUrl) {
+                  setReceiptModalState({
+                    open: true,
+                    title: 'ส่งยอดขาย POS ประจำสัปดาห์เรียบร้อยแล้ว',
+                    subtitle: `${cleanWeekLabel} · รวม ${combinedOrders.length} บิล (${safePosStoreRevenue.toLocaleString('th-TH')} ฿)`,
+                    imageUrl,
+                    isPreviewConfirm: false,
+                  });
+                }
+                showToast(
+                  copied
+                    ? `ส่งยอดขาย POS ประจำสัปดาห์ (${combinedOrders.length} บิล) และคัดลอกรูปสรุปยอดแล้ว`
+                    : `ส่งยอดขาย POS ประจำสัปดาห์ (${combinedOrders.length} บิล) เรียบร้อยแล้ว`,
+                  'success'
+                );
+                return true;
+              } catch (error) {
+                handleFirestoreError(
+                  error,
+                  existingSub ? OperationType.UPDATE : OperationType.CREATE,
+                  `weekly_pos_sales/${existingSub ? existingSub.id : 'new'}`
+                );
+                return false;
+              }
+            }}
+            onDeleteWeeklyPosSale={async (submissionId) => {
+              const docId =
+                weeklyPosSaleDocIdsRef.current.get(submissionId) ||
+                String(submissionId);
+              try {
+                await deleteDoc(doc(db, 'weekly_pos_sales', docId));
+                showToast(
+                  'ลบประวัติการส่งยอดขาย POS ประจำสัปดาห์เรียบร้อยแล้ว',
+                  'info'
+                );
+              } catch (error) {
+                handleFirestoreError(
+                  error,
+                  OperationType.DELETE,
+                  `weekly_pos_sales/${docId}`
+                );
+              }
+            }}
+            onPreviewWeeklyPosSaleImage={(submission) => {
+              const imageUrl = buildWeeklyPosSaleReceiptCanvasDataUrl({
+                weekLabel: submission.weekLabel,
+                storeName: submission.storeName,
+                submittedBy: submission.submittedBy,
+                submittedAt: submission.lastAddedAt || submission.submittedAt,
+                billCount: submission.billCount,
+                billNos: submission.billNos || [],
+                posStoreRevenue: submission.posStoreRevenue,
+                memberRevenue: submission.memberRevenue,
+                discountAmount: submission.discountAmount,
+                bagCount: submission.bagCount,
+                bagCost: submission.bagCost,
+                grandTotal: submission.grandTotal,
+                note: submission.note,
+                hasAdditionalBills: Boolean(submission.hasAdditionalBills),
+                storeBreakdown: submission.storeBreakdown || [],
+              });
+              if (!imageUrl) return;
+              setReceiptModalState({
+                open: true,
+                title: 'ใบสรุปยอดขาย POS ประจำสัปดาห์',
+                subtitle: `${submission.weekLabel} · ${submission.billCount} บิล · ส่งโดย ${submission.submittedBy}`,
+                imageUrl,
+                isPreviewConfirm: false,
+              });
             }}
           />
         )}

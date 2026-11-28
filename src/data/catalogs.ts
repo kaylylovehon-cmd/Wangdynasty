@@ -1902,6 +1902,374 @@ export function buildStockReceiptCanvasDataUrl(payload: {
   return canvas.toDataURL('image/png');
 }
 
+export function buildWeeklyPosSaleReceiptCanvasDataUrl(payload: {
+  weekLabel: string;
+  storeName: string;
+  submittedBy: string;
+  submittedAt: string;
+  billCount: number;
+  billNos: string[];
+  posStoreRevenue: number;
+  memberRevenue: number;
+  discountAmount: number;
+  bagCount: number;
+  bagCost: number;
+  grandTotal: number;
+  note?: string;
+  hasAdditionalBills?: boolean;
+  storeBreakdown: Array<{
+    storeId: string;
+    storeName: string;
+    billCount: number;
+    posStoreRevenue: number;
+    memberRevenue: number;
+    grandTotal: number;
+  }>;
+}): string {
+  if (typeof document === 'undefined') return '';
+  const stores = Array.isArray(payload.storeBreakdown) ? payload.storeBreakdown : [];
+  const canvasW = 1040;
+  const cardX = 36;
+  const cardY = 36;
+  const cardW = canvasW - cardX * 2;
+  const innerX = cardX + 36;
+  const innerW = cardW - 72;
+
+  const headerH = 132;
+  const metaH = 108;
+  const tableHeaderH = 50;
+  const rowH = 64;
+  const rowsBlockH = Math.max(1, stores.length) * rowH;
+  const billsStripH = 74;
+  const hasNote = Boolean(String(payload.note || '').trim());
+  const noteStripH = hasNote ? 48 : 0;
+  const summaryLines =
+    2 +
+    (Number(payload.memberRevenue || 0) > 0 ? 1 : 0) +
+    (Number(payload.discountAmount || 0) > 0 ? 1 : 0) +
+    (Number(payload.bagCost || 0) > 0 ? 1 : 0);
+  const summaryCardH = 110 + summaryLines * 36;
+  const cardH =
+    headerH +
+    metaH +
+    tableHeaderH +
+    rowsBlockH +
+    billsStripH +
+    noteStripH +
+    20 +
+    summaryCardH +
+    52;
+  const canvasH = cardH + cardY * 2;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = canvasW;
+  canvas.height = canvasH;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return '';
+
+  const fontSans =
+    "'Noto Sans Thai', 'Inter', system-ui, -apple-system, sans-serif";
+  const fontMono =
+    "'JetBrains Mono', 'Noto Sans Thai', 'Inter', monospace";
+
+  ctx.fillStyle = '#180505';
+  ctx.fillRect(0, 0, canvasW, canvasH);
+
+  ctx.save();
+  drawRoundedRectPath(ctx, cardX, cardY, cardW, cardH, 28);
+  ctx.fillStyle = '#fffdf8';
+  ctx.fill();
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = 'rgba(245, 158, 11, 0.72)';
+  ctx.stroke();
+
+  ctx.beginPath();
+  drawRoundedRectPath(ctx, cardX, cardY, cardW, cardH, 28);
+  ctx.clip();
+
+  const headerGrad = ctx.createLinearGradient(cardX, cardY, cardX + cardW, cardY + headerH);
+  headerGrad.addColorStop(0, '#5a0909');
+  headerGrad.addColorStop(0.55, '#3b0707');
+  headerGrad.addColorStop(1, '#240505');
+  ctx.fillStyle = headerGrad;
+  ctx.fillRect(cardX, cardY, cardW, headerH);
+
+  ctx.fillStyle = '#f59e0b';
+  ctx.fillRect(cardX, cardY + headerH - 4, cardW, 4);
+
+  const emblemX = innerX;
+  const emblemY = cardY + 28;
+  drawRoundedRectPath(ctx, emblemX, emblemY, 74, 74, 18);
+  ctx.fillStyle = 'rgba(245, 158, 11, 0.16)';
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = 'rgba(251, 191, 36, 0.75)';
+  ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#fde68a';
+  ctx.font = `800 28px ${fontSans}`;
+  ctx.fillText('POS', emblemX + 37, emblemY + 38);
+
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = '#fbbf24';
+  ctx.font = `800 16px ${fontSans}`;
+  ctx.fillText(
+    payload.hasAdditionalBills
+      ? 'WANGDYNASTY · สรุปส่งยอดขาย POS ประจำสัปดาห์ (รวมบิลส่งเพิ่มเติม)'
+      : 'WANGDYNASTY · สรุปส่งยอดขาย POS ประจำสัปดาห์',
+    innerX + 94,
+    cardY + 54
+  );
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = `800 30px ${fontSans}`;
+  ctx.fillText(
+    fitCanvasText(ctx, payload.weekLabel || 'ยอดขาย POS ประจำสัปดาห์', innerW - 310),
+    innerX + 94,
+    cardY + 98
+  );
+
+  const countBadge = `${Number(payload.billCount || 0)} บิล`;
+  ctx.font = `800 18px ${fontSans}`;
+  const bw = Math.max(118, ctx.measureText(countBadge).width + 38);
+  const bh = 42;
+  const bx = cardX + cardW - 34 - bw;
+  const by = cardY + 46;
+  drawRoundedRectPath(ctx, bx, by, bw, bh, 12);
+  ctx.fillStyle = 'rgba(16, 185, 129, 0.2)';
+  ctx.fill();
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = 'rgba(52, 211, 153, 0.7)';
+  ctx.stroke();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#6ee7b7';
+  ctx.fillText(countBadge, bx + bw / 2, by + bh / 2 + 1);
+
+  const metaY = cardY + headerH;
+  ctx.fillStyle = '#faf4e8';
+  ctx.fillRect(cardX, metaY, cardW, metaH);
+  ctx.fillStyle = '#e7dcc8';
+  ctx.fillRect(cardX, metaY + metaH - 1.5, cardW, 1.5);
+
+  const col1X = innerX;
+  const col2X = innerX + Math.round(innerW * 0.36);
+  const col3X = innerX + Math.round(innerW * 0.68);
+  ctx.fillStyle = '#e2d5be';
+  ctx.fillRect(col2X - 20, metaY + 20, 1.5, metaH - 40);
+  ctx.fillRect(col3X - 20, metaY + 20, 1.5, metaH - 40);
+
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = '#9a3412';
+  ctx.font = `700 15px ${fontSans}`;
+  ctx.fillText('ผู้ส่งยอด', col1X, metaY + 36);
+  ctx.fillStyle = '#1c1917';
+  ctx.font = `800 21px ${fontSans}`;
+  ctx.fillText(fitCanvasText(ctx, payload.submittedBy || '-', col2X - col1X - 36), col1X, metaY + 72);
+
+  ctx.fillStyle = '#9a3412';
+  ctx.font = `700 15px ${fontSans}`;
+  ctx.fillText('ขอบเขตร้านค้า', col2X, metaY + 36);
+  ctx.fillStyle = '#1c1917';
+  ctx.font = `800 20px ${fontSans}`;
+  ctx.fillText(fitCanvasText(ctx, payload.storeName || '-', col3X - col2X - 36), col2X, metaY + 72);
+
+  ctx.fillStyle = '#9a3412';
+  ctx.font = `700 15px ${fontSans}`;
+  ctx.fillText('วันเวลาที่ส่ง', col3X, metaY + 36);
+  ctx.fillStyle = '#7f1d1d';
+  ctx.font = `800 19px ${fontSans}`;
+  ctx.fillText(fitCanvasText(ctx, payload.submittedAt || '-', innerX + innerW - col3X), col3X, metaY + 72);
+
+  let y = metaY + metaH;
+  ctx.fillStyle = '#f5efe2';
+  ctx.fillRect(cardX, y, cardW, tableHeaderH);
+  ctx.fillStyle = '#e2d5be';
+  ctx.fillRect(cardX, y + tableHeaderH - 1.5, cardW, 1.5);
+
+  const midColX = innerX + Math.round(innerW * 0.56);
+  const posColX = innerX + Math.round(innerW * 0.78);
+  const rightColX = innerX + innerW;
+
+  ctx.fillStyle = '#78350f';
+  ctx.font = `800 16px ${fontSans}`;
+  ctx.textAlign = 'left';
+  ctx.fillText('ร้านค้า', innerX, y + 32);
+  ctx.textAlign = 'center';
+  ctx.fillText('จำนวนบิล', midColX, y + 32);
+  ctx.textAlign = 'right';
+  ctx.fillText('ยอด POS ร้าน', posColX, y + 32);
+  ctx.fillText('ยอดรวมสุทธิ', rightColX, y + 32);
+  y += tableHeaderH;
+
+  if (stores.length === 0) {
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#78716c';
+    ctx.font = `700 18px ${fontSans}`;
+    ctx.fillText('ไม่มีรายการร้านค้า', cardX + cardW / 2, y + rowH / 2 + 5);
+    y += rowH;
+  } else {
+    stores.forEach((st, idx) => {
+      if (idx % 2 === 1) {
+        ctx.fillStyle = '#faf6ed';
+        ctx.fillRect(cardX, y, cardW, rowH);
+      }
+      ctx.fillStyle = '#efe7d6';
+      ctx.fillRect(innerX, y + rowH - 1, innerW, 1);
+
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#1c1917';
+      ctx.font = `800 20px ${fontSans}`;
+      ctx.fillText(fitCanvasText(ctx, st.storeName || st.storeId, midColX - innerX - 70), innerX, y + rowH / 2);
+
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#78350f';
+      ctx.font = `800 18px ${fontMono}`;
+      ctx.fillText(`${Number(st.billCount || 0)} บิล`, midColX, y + rowH / 2);
+
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#047857';
+      ctx.font = `800 19px ${fontMono}`;
+      ctx.fillText(`${Number(st.posStoreRevenue || 0).toLocaleString('th-TH')} ฿`, posColX, y + rowH / 2);
+
+      ctx.fillStyle = '#1c1917';
+      ctx.font = `800 20px ${fontMono}`;
+      ctx.fillText(`${Number(st.grandTotal || 0).toLocaleString('th-TH')} ฿`, rightColX, y + rowH / 2);
+      y += rowH;
+    });
+  }
+
+  // Bills preview strip
+  ctx.fillStyle = '#fdf8ee';
+  ctx.fillRect(cardX, y, cardW, billsStripH);
+  ctx.fillStyle = '#e7dcc8';
+  ctx.fillRect(innerX, y + billsStripH - 1, innerW, 1);
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = '#9a3412';
+  ctx.font = `700 14px ${fontSans}`;
+  ctx.fillText('เลขบิลที่รวมในการส่งยอด:', innerX, y + 26);
+
+  const billPreviewList = (payload.billNos || []).slice(0, 8);
+  const extraBillCount = Math.max(0, (payload.billNos || []).length - billPreviewList.length);
+  const billSummaryText =
+    billPreviewList.join(', ') +
+    (extraBillCount > 0 ? ` ... (+อีก ${extraBillCount} บิล)` : '');
+  ctx.fillStyle = '#1c1917';
+  ctx.font = `700 16px ${fontMono}`;
+  ctx.fillText(fitCanvasText(ctx, billSummaryText || '-', innerW), innerX, y + 54);
+  y += billsStripH;
+
+  if (hasNote) {
+    ctx.fillStyle = '#fef3c7';
+    ctx.fillRect(cardX, y, cardW, noteStripH);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#92400e';
+    ctx.font = `700 16px ${fontSans}`;
+    ctx.fillText(
+      fitCanvasText(ctx, `หมายเหตุ: ${String(payload.note || '').trim()}`, innerW),
+      innerX,
+      y + noteStripH / 2
+    );
+    y += noteStripH;
+  }
+
+  y += 20;
+  const sumX = innerX;
+  const sumW = innerW;
+  drawRoundedRectPath(ctx, sumX, y, sumW, summaryCardH, 20);
+  const sumGrad = ctx.createLinearGradient(sumX, y, sumX + sumW, y + summaryCardH);
+  sumGrad.addColorStop(0, '#2c0707');
+  sumGrad.addColorStop(1, '#1a0404');
+  ctx.fillStyle = sumGrad;
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = 'rgba(245, 158, 11, 0.55)';
+  ctx.stroke();
+
+  const sumLeftX = sumX + 30;
+  const sumRightX = sumX + sumW - 30;
+  let sy = y + 42;
+  ctx.textBaseline = 'alphabetic';
+
+  const drawSummaryRow = (label: string, value: string, valColor = '#ffffff') => {
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#fde68a';
+    ctx.font = `700 19px ${fontSans}`;
+    ctx.fillText(label, sumLeftX, sy);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = valColor;
+    ctx.font = `800 21px ${fontMono}`;
+    ctx.fillText(value, sumRightX, sy);
+    sy += 36;
+  };
+
+  drawSummaryRow(
+    `ยอดขาย POS ร้าน (${Number(payload.billCount || 0)} บิล)`,
+    `${Number(payload.posStoreRevenue || 0).toLocaleString('th-TH')} ฿`,
+    '#34d399'
+  );
+  if (Number(payload.memberRevenue || 0) > 0) {
+    drawSummaryRow(
+      'ยอด Member แยกบัญชี',
+      `${Number(payload.memberRevenue || 0).toLocaleString('th-TH')} ฿`,
+      '#fcd34d'
+    );
+  }
+  if (Number(payload.discountAmount || 0) > 0) {
+    drawSummaryRow(
+      'ส่วนลดรวมในบิล',
+      `-${Number(payload.discountAmount || 0).toLocaleString('th-TH')} ฿`,
+      '#fda4af'
+    );
+  }
+  if (Number(payload.bagCost || 0) > 0) {
+    drawSummaryRow(
+      `ต้นทุนถุงจาก POS (${Number(payload.bagCount || 0)} ใบ)`,
+      `-${Number(payload.bagCost || 0).toLocaleString('th-TH')} ฿`,
+      '#fdba74'
+    );
+  }
+
+  ctx.fillStyle = 'rgba(251, 191, 36, 0.35)';
+  ctx.fillRect(sumLeftX, sy - 10, sumW - 60, 1.5);
+
+  const grandY = sy + 36;
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#fef3c7';
+  ctx.font = `800 25px ${fontSans}`;
+  ctx.fillText('รวมยอดบิลชำระสุทธิทั้งหมด', sumLeftX, grandY);
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#fbbf24';
+  ctx.font = `800 38px ${fontMono}`;
+  ctx.fillText(
+    `${Number(payload.grandTotal || 0).toLocaleString('th-TH')} ฿`,
+    sumRightX,
+    grandY + 2
+  );
+
+  const footerY = y + summaryCardH + 28;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = '#9a3412';
+  ctx.font = `700 15px ${fontSans}`;
+  ctx.fillText(
+    'WANGDYNASTY MANAGEMENT SYSTEM · รายงานส่งยอดขาย POS ประจำสัปดาห์',
+    cardX + cardW / 2,
+    footerY
+  );
+
+  ctx.restore();
+  return canvas.toDataURL('image/png');
+}
+
 export async function copyImageDataUrlToClipboard(dataUrl: string): Promise<boolean> {
   try {
     const res = await fetch(dataUrl);

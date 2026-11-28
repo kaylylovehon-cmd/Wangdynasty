@@ -450,6 +450,44 @@ export interface WeeklyProfitShare {
   deletedAt?: string;
 }
 
+export interface WeeklyPosSaleStoreEntry {
+  storeId: string;
+  storeName: string;
+  billCount: number;
+  posStoreRevenue: number;
+  memberRevenue: number;
+  discountAmount: number;
+  bagCount: number;
+  bagCost: number;
+  grandTotal: number;
+}
+
+export interface WeeklyPosSaleSubmission {
+  id: number;
+  weekLabel: string;
+  startDate: string;
+  endDate: string;
+  storeId: string;
+  storeName: string;
+  orderIds: number[];
+  billNos: string[];
+  billCount: number;
+  posStoreRevenue: number;
+  memberRevenue: number;
+  discountAmount: number;
+  bagCount: number;
+  bagCost: number;
+  grandTotal: number;
+  storeBreakdown: WeeklyPosSaleStoreEntry[];
+  note?: string;
+  hasAdditionalBills?: boolean;
+  submittedBy: string;
+  submittedAt: string;
+  submittedAtIso?: string;
+  lastAddedBy?: string;
+  lastAddedAt?: string;
+}
+
 export interface StockLogItem extends StockItem {
   qty: number;
   lineTotal: number;
@@ -547,6 +585,7 @@ export interface AppState {
   stockDeleteLogs: StockDeleteLog[];
   bagLogs: BagLog[];
   weeklyProfitShares: WeeklyProfitShare[];
+  weeklyPosSaleSubmissions: WeeklyPosSaleSubmission[];
   weeklyShareRules: WeeklyProfitShareRuleConfig[];
   rolePaymentRules: RolePaymentRule[];
   questConfigs: StoreQuestConfig[];

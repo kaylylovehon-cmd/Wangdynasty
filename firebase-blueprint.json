@@ -398,6 +398,64 @@
         "createdAt"
       ]
     },
+    "WeeklyPosSaleSubmission": {
+      "title": "WeeklyPosSaleSubmission",
+      "description": "Submitted weekly POS sales report containing selected paid POS bill IDs, bill numbers, revenue totals, and store breakdown.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 64 },
+        "id": { "type": "number" },
+        "weekLabel": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "startDate": { "type": "string", "maxLength": 32 },
+        "endDate": { "type": "string", "maxLength": 32 },
+        "storeId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "storeName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "orderIds": { "type": "array", "description": "List of paid ShopOrder IDs included in this weekly POS sales submission" },
+        "billNos": { "type": "array", "description": "List of POS bill numbers included in this submission" },
+        "billCount": { "type": "number" },
+        "posStoreRevenue": { "type": "number" },
+        "memberRevenue": { "type": "number" },
+        "discountAmount": { "type": "number" },
+        "bagCount": { "type": "number" },
+        "bagCost": { "type": "number" },
+        "grandTotal": { "type": "number" },
+        "storeBreakdown": { "type": "array", "description": "Per-store breakdown of submitted bills and revenue" },
+        "note": { "type": "string", "maxLength": 240 },
+        "hasAdditionalBills": { "type": "boolean" },
+        "submittedBy": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "submittedAt": { "type": "string", "maxLength": 80 },
+        "submittedAtIso": { "type": "string", "maxLength": 64 },
+        "lastAddedBy": { "type": "string", "maxLength": 120 },
+        "lastAddedAt": { "type": "string", "maxLength": 80 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "workspaceId",
+        "id",
+        "weekLabel",
+        "startDate",
+        "endDate",
+        "storeId",
+        "storeName",
+        "orderIds",
+        "billNos",
+        "billCount",
+        "posStoreRevenue",
+        "memberRevenue",
+        "discountAmount",
+        "bagCount",
+        "bagCost",
+        "grandTotal",
+        "storeBreakdown",
+        "submittedBy",
+        "submittedAt",
+        "actorUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "GoldTaelRedemption": {
       "title": "GoldTaelRedemption",
       "description": "Record of a Member redeeming earned Gold Taels for a reward.",
@@ -661,6 +719,10 @@
     "/weekly_profit_shares/{shareId}": {
       "schema": { "$ref": "#/entities/WeeklyProfitShare" },
       "description": "Admin-confirmed weekly profit-sharing payouts per store and partner."
+    },
+    "/weekly_pos_sales/{submissionId}": {
+      "schema": { "$ref": "#/entities/WeeklyPosSaleSubmission" },
+      "description": "Submitted weekly POS sales batches with selected paid bills and optional additional bill appends."
     },
     "/gold_tael_redemptions/{redemptionId}": {
       "schema": { "$ref": "#/entities/GoldTaelRedemption" },

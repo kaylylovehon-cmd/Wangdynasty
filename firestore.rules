@@ -397,6 +397,55 @@ service cloud.firestore {
         && (!data.keys().hasAny(['updatedAt']) || data.updatedAt is timestamp);
     }
 
+    function isValidWeeklyPosSaleSubmission(data) {
+      return data.keys().hasAll([
+          'workspaceId', 'id', 'weekLabel', 'startDate', 'endDate',
+          'storeId', 'storeName', 'orderIds', 'billNos', 'billCount',
+          'posStoreRevenue', 'memberRevenue', 'discountAmount',
+          'bagCount', 'bagCost', 'grandTotal', 'storeBreakdown',
+          'submittedBy', 'submittedAt', 'actorUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'workspaceId', 'id', 'weekLabel', 'startDate', 'endDate',
+          'storeId', 'storeName', 'orderIds', 'billNos', 'billCount',
+          'posStoreRevenue', 'memberRevenue', 'discountAmount',
+          'bagCount', 'bagCost', 'grandTotal', 'storeBreakdown',
+          'note', 'hasAdditionalBills', 'submittedBy', 'submittedAt',
+          'submittedAtIso', 'lastAddedBy', 'lastAddedAt',
+          'actorUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidWorkspaceId(data)
+        && data.id is number
+        && data.weekLabel is string && data.weekLabel.size() >= 1 && data.weekLabel.size() <= 160
+        && data.startDate is string && data.startDate.size() <= 32
+        && data.endDate is string && data.endDate.size() <= 32
+        && data.storeId is string && data.storeId.size() >= 1 && data.storeId.size() <= 64
+        && data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 120
+        && data.orderIds is list && data.orderIds.size() >= 1 && data.orderIds.size() <= 500
+        && data.orderIds[0] is number
+        && data.billNos is list && data.billNos.size() >= 1 && data.billNos.size() <= 500
+        && data.billNos[0] is string
+        && data.billCount is number && data.billCount >= 1 && data.billCount <= 500
+        && data.posStoreRevenue is number && data.posStoreRevenue >= 0 && data.posStoreRevenue <= 1000000000
+        && data.memberRevenue is number && data.memberRevenue >= 0 && data.memberRevenue <= 1000000000
+        && data.discountAmount is number && data.discountAmount >= 0 && data.discountAmount <= 1000000000
+        && data.bagCount is number && data.bagCount >= 0 && data.bagCount <= 100000
+        && data.bagCost is number && data.bagCost >= 0 && data.bagCost <= 100000000
+        && data.grandTotal is number && data.grandTotal >= 0 && data.grandTotal <= 1000000000
+        && data.storeBreakdown is list && data.storeBreakdown.size() >= 1 && data.storeBreakdown.size() <= 50
+        && data.storeBreakdown[0] is map
+        && (!data.keys().hasAny(['note']) || (data.note is string && data.note.size() <= 240))
+        && (!data.keys().hasAny(['hasAdditionalBills']) || data.hasAdditionalBills is bool)
+        && data.submittedBy is string && data.submittedBy.size() >= 1 && data.submittedBy.size() <= 120
+        && data.submittedAt is string && data.submittedAt.size() <= 80
+        && (!data.keys().hasAny(['submittedAtIso']) || (data.submittedAtIso is string && data.submittedAtIso.size() <= 64))
+        && (!data.keys().hasAny(['lastAddedBy']) || (data.lastAddedBy is string && data.lastAddedBy.size() <= 120))
+        && (!data.keys().hasAny(['lastAddedAt']) || (data.lastAddedAt is string && data.lastAddedAt.size() <= 80))
+        && data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidGoldTaelRedemption(data) {
       return data.keys().hasAll([
           'workspaceId', 'id', 'memberId', 'memberName', 'memberCode',
@@ -841,6 +890,30 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['isDeleted', 'deletedBy', 'deletedAt', 'updatedAt']);
       allow delete: if isValidId(shareId) && existing().workspaceId == 'wangdynasty';
+    }
+
+    match /weekly_pos_sales/{submissionId} {
+      allow get: if isValidId(submissionId) && existing().workspaceId == 'wangdynasty';
+      allow list: if existing().workspaceId == 'wangdynasty';
+      allow create: if isValidId(submissionId)
+        && isValidWeeklyPosSaleSubmission(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(submissionId)
+        && isValidWeeklyPosSaleSubmission(incoming())
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().id == existing().id
+        && incoming().submittedBy == existing().submittedBy
+        && incoming().submittedAt == existing().submittedAt
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'orderIds', 'billNos', 'billCount', 'posStoreRevenue', 'memberRevenue',
+          'discountAmount', 'bagCount', 'bagCost', 'grandTotal', 'storeBreakdown',
+          'storeId', 'storeName', 'note', 'hasAdditionalBills', 'lastAddedBy',
+          'lastAddedAt', 'updatedAt'
+        ]);
+      allow delete: if isValidId(submissionId) && existing().workspaceId == 'wangdynasty';
     }
 
     match /gold_tael_redemptions/{redemptionId} {
