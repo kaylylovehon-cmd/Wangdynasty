@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Award,
   BellRing,
+  Camera,
   CheckCircle2,
   Clock,
   Coins,
@@ -17,8 +18,12 @@ import {
   Lock,
   LogOut,
   Search,
+  ShieldCheck,
   Sparkles,
+  Target,
+  Upload,
   X,
+  XCircle,
 } from 'lucide-react';
 import {
   MEMBER_TIERS,
@@ -31,18 +36,30 @@ import {
 } from '../data/catalogs';
 import type {
   GoldTaelConfig,
+  GoldTaelQuestClaim,
+  GoldTaelQuestItem,
+  GoldTaelQuestSubmission,
   GoldTaelRedemption,
   GoldTaelRewardItem,
   Member,
   ShopOrder,
 } from '../types';
-import { buildMemberPosAccumulations } from '../utils/goldTaels';
+import {
+  buildMemberPosAccumulations,
+  compressImageFileToDataUrl,
+  evaluateMemberQuestProgress,
+  getCountdownToMidnightText,
+  sanitizeDailySpendLimitBaht,
+} from '../utils/goldTaels';
+import { toLocalDateStr } from '../utils/payroll';
 
 interface MemberPortalViewProps {
   members: Member[];
   shopOrders: ShopOrder[];
   goldTaelConfig: GoldTaelConfig;
   goldTaelRedemptions: GoldTaelRedemption[];
+  goldTaelQuestClaims: GoldTaelQuestClaim[];
+  goldTaelQuestSubmissions?: GoldTaelQuestSubmission[];
   loggedInMemberId: number | null;
   onLoginMember: (memberId: number) => void;
   onLogoutMember: () => void;
@@ -52,6 +69,17 @@ interface MemberPortalViewProps {
   onMemberRedeemReward: (payload: {
     member: Member;
     reward: GoldTaelRewardItem;
+    note?: string;
+  }) => Promise<boolean>;
+  onMemberSubmitQuestProof?: (payload: {
+    member: Member;
+    quest: GoldTaelQuestItem;
+    photoDataUrl: string;
+    note?: string;
+  }) => Promise<boolean>;
+  onMemberClaimQuest: (payload: {
+    member: Member;
+    quest: GoldTaelQuestItem;
     note?: string;
   }) => Promise<boolean>;
 }
@@ -177,6 +205,8 @@ export const MemberPortalView: React.FC<MemberPortalViewProps> = ({
   shopOrders,
   goldTaelConfig,
   goldTaelRedemptions,
+  goldTaelQuestClaims,
+  goldTaelQuestSubmissions = [],
   loggedInMemberId,
   onLoginMember,
   onLogoutMember,
@@ -184,9 +214,26 @@ export const MemberPortalView: React.FC<MemberPortalViewProps> = ({
   onSetupMemberPin,
   onRequestPinReset,
   onMemberRedeemReward,
+  onMemberSubmitQuestProof,
+  onMemberClaimQuest,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedMemberId, setSelectedMemberId] = useState<number | null>(null);
+
+  // Live date key & countdown to 00:00 reset
+  const [nowDateKey, setNowDateKey] = useState(() => toLocalDateStr(new Date()));
+  const [midnightCountdown, setMidnightCountdown] = useState(() =>
+    getCountdownToMidnightText(new Date())
+  );
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const now = new Date();
+      setNowDateKey(toLocalDateStr(now));
+      setMidnightCountdown(getCountdownToMidnightText(now));
+    }, 30000);
+    return () => clearInterval(timer);
+  }, []);
 
   // PIN modal states
   const [pinInput, setPinInput] = useState('');
@@ -210,6 +257,22 @@ export const MemberPortalView: React.FC<MemberPortalViewProps> = ({
     useState<GoldTaelRewardItem | null>(null);
   const [redeemNote, setRedeemNote] = useState('');
   const [isRedeeming, setIsRedeeming] = useState(false);
+
+  // Member Quest Claim Confirmation Modal
+  const [confirmClaimQuest, setConfirmClaimQuest] =
+    useState<GoldTaelQuestItem | null>(null);
+  const [questClaimNote, setQuestClaimNote] = useState('');
+  const [isClaimingQuest, setIsClaimingQuest] = useState(false);
+
+  // Member Quest Photo Upload / Admin Approval Proof Drafts
+  const [questPhotoDrafts, setQuestPhotoDrafts] = useState<Record<string, string>>({});
+  const [questProofNotes, setQuestProofNotes] = useState<Record<string, string>>({});
+  const [questProofErrors, setQuestProofErrors] = useState<Record<string, string>>({});
+  const [processingPhotoQuestId, setProcessingPhotoQuestId] = useState<string | null>(null);
+  const [submittingProofQuestId, setSubmittingProofQuestId] = useState<string | null>(null);
+
+  // History Panel Tab
+  const [historyTab, setHistoryTab] = useState<'redemptions' | 'quests'>('redemptions');
 
   // Smooth count-up state for remaining gold taels
   const [displayedTaels, setDisplayedTaels] = useState(0);
@@ -265,20 +328,29 @@ export const MemberPortalView: React.FC<MemberPortalViewProps> = ({
     return undefined;
   }, [selectedMemberId]);
 
-  // Live Member Gold Tael Summary + Redemptions (POS purchase history intentionally excluded for Member view)
+  // Live Member Gold Tael Summary + Redemptions + Quests (POS purchase history intentionally excluded for Member view)
   const memberAccumulation = useMemo(() => {
     if (!loggedInMember) return null;
     const rows = buildMemberPosAccumulations({
       members: [loggedInMember],
       shopOrders,
       redemptions: goldTaelRedemptions,
+      questClaims: goldTaelQuestClaims,
       goldTaelConfig: sanitizedConfig,
       startDate: '',
       endDate: '',
       storeId: 'all',
+      nowDateKey,
     });
     return rows[0] || null;
-  }, [loggedInMember, shopOrders, goldTaelRedemptions, sanitizedConfig]);
+  }, [
+    loggedInMember,
+    shopOrders,
+    goldTaelRedemptions,
+    goldTaelQuestClaims,
+    sanitizedConfig,
+    nowDateKey,
+  ]);
 
   const targetRemainingTaels = memberAccumulation?.remainingTaels || 0;
 
@@ -352,6 +424,13 @@ export const MemberPortalView: React.FC<MemberPortalViewProps> = ({
       .filter((r) => Number(r.memberId) === Number(loggedInMember.id))
       .sort((a, b) => Number(b.id) - Number(a.id));
   }, [loggedInMember, goldTaelRedemptions]);
+
+  const memberQuestClaims = useMemo(() => {
+    if (!loggedInMember) return [];
+    return (goldTaelQuestClaims || [])
+      .filter((c) => Number(c.memberId) === Number(loggedInMember.id))
+      .sort((a, b) => Number(b.id) - Number(a.id));
+  }, [loggedInMember, goldTaelQuestClaims]);
 
   const handleFirstTimePinSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -433,6 +512,101 @@ export const MemberPortalView: React.FC<MemberPortalViewProps> = ({
     }
   };
 
+  const handleConfirmMemberClaimQuest = async () => {
+    if (!loggedInMember || !confirmClaimQuest || isClaimingQuest) return;
+    setIsClaimingQuest(true);
+    try {
+      const ok = await onMemberClaimQuest({
+        member: loggedInMember,
+        quest: confirmClaimQuest,
+        note: questClaimNote.trim(),
+      });
+      if (ok) {
+        setConfirmClaimQuest(null);
+        setQuestClaimNote('');
+      }
+    } finally {
+      setIsClaimingQuest(false);
+    }
+  };
+
+  const handleQuestPhotoSelect = async (questId: string, file: File | null) => {
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setQuestProofErrors((prev) => ({
+        ...prev,
+        [questId]: 'กรุณาเลือกไฟล์รูปภาพเท่านั้น (JPG, PNG, WEBP)',
+      }));
+      return;
+    }
+    setQuestProofErrors((prev) => {
+      const next = { ...prev };
+      delete next[questId];
+      return next;
+    });
+    setProcessingPhotoQuestId(questId);
+    try {
+      const compressed = await compressImageFileToDataUrl(file);
+      setQuestPhotoDrafts((prev) => ({
+        ...prev,
+        [questId]: compressed,
+      }));
+    } catch (err) {
+      setQuestProofErrors((prev) => ({
+        ...prev,
+        [questId]:
+          err instanceof Error
+            ? err.message
+            : 'ไม่สามารถประมวลผลรูปภาพได้ กรุณาลองรูปอื่น',
+      }));
+    } finally {
+      setProcessingPhotoQuestId(null);
+    }
+  };
+
+  const handleSubmitQuestProof = async (
+    quest: GoldTaelQuestItem,
+    requirePhoto: boolean
+  ) => {
+    if (!loggedInMember || !onMemberSubmitQuestProof || submittingProofQuestId) return;
+    const draftPhoto = questPhotoDrafts[quest.id] || '';
+    if (requirePhoto && !draftPhoto) {
+      setQuestProofErrors((prev) => ({
+        ...prev,
+        [quest.id]: 'กรุณาเลือกรูปภาพหลักฐานก่อนกดส่ง',
+      }));
+      return;
+    }
+    setQuestProofErrors((prev) => {
+      const next = { ...prev };
+      delete next[quest.id];
+      return next;
+    });
+    setSubmittingProofQuestId(quest.id);
+    try {
+      const ok = await onMemberSubmitQuestProof({
+        member: loggedInMember,
+        quest,
+        photoDataUrl: draftPhoto,
+        note: (questProofNotes[quest.id] || '').trim(),
+      });
+      if (ok) {
+        setQuestPhotoDrafts((prev) => {
+          const next = { ...prev };
+          delete next[quest.id];
+          return next;
+        });
+        setQuestProofNotes((prev) => {
+          const next = { ...prev };
+          delete next[quest.id];
+          return next;
+        });
+      }
+    } finally {
+      setSubmittingProofQuestId(null);
+    }
+  };
+
   // ==================== AUTHENTICATED MEMBER DASHBOARD ====================
   if (loggedInMember && memberAccumulation) {
     const tierObj =
@@ -441,6 +615,19 @@ export const MemberPortalView: React.FC<MemberPortalViewProps> = ({
     const isExpired = daysLeft < 0;
     const isExpiringSoon = daysLeft >= 0 && daysLeft <= 7;
     const bahtPerTael = Math.max(1, Number(sanitizedConfig.bahtPerTael || 1000));
+    const taelMultiplier = memberAccumulation.effectiveTaelMultiplier;
+    const dailyLimitBaht = sanitizeDailySpendLimitBaht(
+      sanitizedConfig.dailySpendLimitBaht
+    );
+    const dailyQuotaPct =
+      dailyLimitBaht !== null
+        ? Math.min(
+            100,
+            Math.round(
+              (memberAccumulation.todayQualifyingPosSpend / dailyLimitBaht) * 100
+            )
+          )
+        : null;
     const nextPct = Math.min(
       100,
       Math.round(
@@ -448,6 +635,19 @@ export const MemberPortalView: React.FC<MemberPortalViewProps> = ({
       )
     );
     const enabledRewards = sanitizedConfig.rewards.filter((r) => r.enabled);
+    const enabledQuests = (sanitizedConfig.quests || []).filter((q) => q.enabled);
+    const evaluatedQuests = enabledQuests.map((quest) =>
+      evaluateMemberQuestProgress({
+        quest,
+        memberRow: memberAccumulation,
+        goldTaelConfig: sanitizedConfig,
+        questClaims: goldTaelQuestClaims,
+        questSubmissions: goldTaelQuestSubmissions,
+        nowDateKey,
+      })
+    );
+    const dailyQuests = evaluatedQuests.filter((q) => q.quest.questType === 'daily');
+    const cycleQuests = evaluatedQuests.filter((q) => q.quest.questType !== 'daily');
 
     return (
       <section className="w-full px-4 sm:px-6 lg:px-8 py-6">
@@ -592,9 +792,16 @@ export const MemberPortalView: React.FC<MemberPortalViewProps> = ({
                       <Coins className="w-5 h-5" />
                     </span>
                     <div>
-                      <h2 className="text-lg font-extrabold text-red-950">
-                        ตำลึงทองสะสมของคุณ
-                      </h2>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="text-lg font-extrabold text-red-950">
+                          ตำลึงทองสะสมของคุณ
+                        </h2>
+                        {taelMultiplier !== 1 && (
+                          <span className="px-2 py-0.5 rounded-md bg-amber-100 border border-amber-400/70 text-[11px] font-extrabold text-amber-800 tabular-nums">
+                            โบนัสตัวคูณบัตร {tierObj.id} ×{taelMultiplier}
+                          </span>
+                        )}
+                      </div>
                       <p className="text-xs text-stone-500">
                         {sanitizedConfig.lastResetMonthKey
                           ? `รอบสะสมประจำเดือนปัจจุบัน (${sanitizedConfig.lastResetMonthKey})`
@@ -644,27 +851,67 @@ export const MemberPortalView: React.FC<MemberPortalViewProps> = ({
               </div>
 
               {/* Next Gold Tael Progress Bar (% only, no baht spend amounts) */}
-              <div className="relative z-10 rounded-2xl bg-[#240707]/95 text-amber-50 p-4 border border-amber-500/40 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="font-extrabold text-amber-200 flex items-center gap-1.5">
-                    <Sparkles className="w-4 h-4 text-amber-300" />
-                    <span>หลอดความคืบหน้าสู่ 1 ตำลึงทองถัดไป</span>
-                  </span>
-                  <span className="font-extrabold text-amber-300 tabular-nums">
-                    {nextPct}%
-                  </span>
+              <div className="relative z-10 rounded-2xl bg-[#240707]/95 text-amber-50 p-4 border border-amber-500/40 space-y-3">
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-extrabold text-amber-200 flex items-center gap-1.5">
+                      <Sparkles className="w-4 h-4 text-amber-300" />
+                      <span>หลอดความคืบหน้าสู่ 1 ตำลึงทองถัดไป</span>
+                    </span>
+                    <span className="font-extrabold text-amber-300 tabular-nums">
+                      {nextPct}%
+                    </span>
+                  </div>
+                  <div className="h-4 rounded-full bg-black/50 border border-amber-500/35 overflow-hidden p-0.5">
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-amber-500 via-yellow-400 to-amber-300 transition-all duration-500"
+                      style={{ width: `${Math.max(nextPct > 0 ? 4 : 0, nextPct)}%` }}
+                    />
+                  </div>
+                  <p className="text-[11px] text-amber-100/80 tabular-nums">
+                    {nextPct > 0
+                      ? `สะสมเพิ่มอีก ${100 - nextPct}% จะได้รับเพิ่มอีก 1 ตำลึงทอง (ตำลึงทองจะรีเซ็ทรอบใหม่เมื่อ Admin ยืนยันประจำเดือน)`
+                      : 'ใช้บริการกับ Wangdynasty เพื่อเติมหลอดความคืบหน้ารับตำลึงทองเพิ่ม'}
+                  </p>
                 </div>
-                <div className="h-4 rounded-full bg-black/50 border border-amber-500/35 overflow-hidden p-0.5">
-                  <div
-                    className="h-full rounded-full bg-gradient-to-r from-amber-500 via-yellow-400 to-amber-300 transition-all duration-500"
-                    style={{ width: `${Math.max(nextPct > 0 ? 4 : 0, nextPct)}%` }}
-                  />
-                </div>
-                <p className="text-[11px] text-amber-100/80 tabular-nums">
-                  {nextPct > 0
-                    ? `สะสมเพิ่มอีก ${100 - nextPct}% จะได้รับเพิ่มอีก 1 ตำลึงทอง (ตำลึงทองจะรีเซ็ทรอบใหม่เมื่อ Admin ยืนยันประจำเดือน)`
-                    : 'ใช้บริการกับ Wangdynasty เพื่อเติมหลอดความคืบหน้ารับตำลึงทองเพิ่ม'}
-                </p>
+
+                {/* Daily Purchase Limit Quota (% only — never display Baht amounts to Members) */}
+                {dailyQuotaPct !== null && (
+                  <div className="pt-2.5 border-t border-amber-500/25 space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <span className="font-extrabold text-amber-200/90 flex items-center gap-1.5">
+                        <Clock className="w-3.5 h-3.5 text-amber-300" />
+                        <span>โควต้าสะสมตำลึงประจำวัน (รีเซ็ต 00:00 น. · อีก {midnightCountdown})</span>
+                      </span>
+                      <span
+                        className={`font-extrabold tabular-nums ${
+                          memberAccumulation.isDailyLimitReached
+                            ? 'text-rose-300'
+                            : 'text-emerald-300'
+                        }`}
+                      >
+                        {dailyQuotaPct}%
+                      </span>
+                    </div>
+                    <div className="h-2.5 rounded-full bg-black/50 border border-amber-500/30 overflow-hidden p-0.5">
+                      <div
+                        className={`h-full rounded-full transition-all duration-500 ${
+                          memberAccumulation.isDailyLimitReached
+                            ? 'bg-rose-400'
+                            : 'bg-emerald-400'
+                        }`}
+                        style={{
+                          width: `${Math.max(dailyQuotaPct > 0 ? 3 : 0, dailyQuotaPct)}%`,
+                        }}
+                      />
+                    </div>
+                    <p className="text-[10px] text-amber-100/75">
+                      {memberAccumulation.isDailyLimitReached
+                        ? 'สะสมครบโควต้าลิมิตของวันนี้แล้ว · จะเปิดรับยอดสะสมใหม่อีกครั้งเวลา 00:00 น.'
+                        : `ใช้โควต้าสะสมวันนี้ไปแล้ว ${dailyQuotaPct}% (เหลืออีก ${100 - dailyQuotaPct}% ก่อนรีเซ็ตเวลา 00:00 น.)`}
+                    </p>
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -710,6 +957,444 @@ export const MemberPortalView: React.FC<MemberPortalViewProps> = ({
               </div>
             )}
           </div>
+
+          {/* Row 2.5: Gold Tael Quests (Daily 00:00 Reset & Cycle Quests — Progress % only, no Baht amounts) */}
+          {evaluatedQuests.length > 0 && (
+            <div className="bg-[#fffdf8] rounded-3xl border border-amber-300/85 p-6 shadow-xs space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-amber-200/70 pb-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-10 h-10 rounded-xl bg-red-800 text-amber-300 border border-amber-400/50 flex items-center justify-center shrink-0">
+                    <Target className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base sm:text-lg font-extrabold text-red-950">
+                      ภารกิจ &amp; เควสสะสมตำลึงทอง ({evaluatedQuests.length})
+                    </h3>
+                    <p className="text-xs text-stone-500">
+                      ทำภารกิจให้ครบ 100% เพื่อกดรับของรางวัลพิเศษจาก Wangdynasty
+                    </p>
+                  </div>
+                </div>
+                {dailyQuests.length > 0 && (
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#240707] text-amber-200 border border-amber-500/40 text-xs font-extrabold tabular-nums">
+                    <Clock className="w-3.5 h-3.5 text-amber-300" />
+                    <span>เควสรายวันรีเซ็ต 00:00 น. · อีก {midnightCountdown}</span>
+                  </span>
+                )}
+              </div>
+
+              {[
+                {
+                  key: 'daily',
+                  heading: `เควสรายวัน (รีเซ็ตทุกวัน 00:00 น.)`,
+                  list: dailyQuests,
+                },
+                {
+                  key: 'cycle',
+                  heading: `เควสสะสมประจำรอบ`,
+                  list: cycleQuests,
+                },
+              ]
+                .filter((group) => group.list.length > 0)
+                .map((group) => (
+                  <div key={group.key} className="space-y-3">
+                    <h4 className="text-xs font-extrabold uppercase tracking-wider text-red-900/80 flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-amber-600" />
+                      <span>
+                        {group.heading} ({group.list.length})
+                      </span>
+                    </h4>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                      {group.list.map((qInfo) => {
+                        const q = qInfo.quest;
+                        const bonusTaels = Math.max(0, Number(q.rewardTaels || 0));
+                        const isFulfilled = Boolean(qInfo.existingClaim?.isFulfilled);
+                        const draftPhoto = questPhotoDrafts[q.id] || '';
+                        const proofNote = questProofNotes[q.id] || '';
+                        const proofError = questProofErrors[q.id] || '';
+                        const isProcessingPhoto = processingPhotoQuestId === q.id;
+                        const isSubmittingProof = submittingProofQuestId === q.id;
+
+                        const progressText = qInfo.isClaimed
+                          ? '✓ รับของรางวัลเควสนี้แล้ว'
+                          : qInfo.isCompleted
+                            ? '✓ ผ่านครบทุกเงื่อนไข พร้อมกดรับของรางวัล!'
+                            : qInfo.targetSpendBaht === 0
+                              ? qInfo.isSubmissionRejected
+                                ? '❌ หลักฐานไม่ผ่าน กรุณาอัปโหลดรูปส่งตรวจใหม่'
+                                : qInfo.isSubmissionPending && qInfo.requireAdminApproval
+                                  ? '⏳ ส่งรูปหลักฐานแล้ว รอแอดมินตรวจสอบและยืนยัน'
+                                  : '📸 อัปโหลดรูปหลักฐานเพื่อทำเควสนี้ให้สำเร็จ'
+                              : qInfo.isSpendMet
+                                ? qInfo.isSubmissionRejected
+                                  ? 'ยอดสะสมครบ 100% แล้ว · กรุณาส่งรูปหลักฐานใหม่'
+                                  : qInfo.isSubmissionPending && qInfo.requireAdminApproval
+                                    ? 'ยอดสะสมครบ 100% แล้ว · รอแอดมินตรวจสอบและยืนยัน'
+                                    : qInfo.allowPhotoUpload && !qInfo.hasValidPhoto
+                                      ? 'ยอดสะสมครบ 100% แล้ว · เหลืออัปโหลดรูปหลักฐาน'
+                                      : 'ยอดสะสมครบ 100% แล้ว · รอแอดมินยืนยัน'
+                                : `กำลังสะสมความคืบหน้า (เหลืออีก ${100 - qInfo.progressPct}%)`;
+
+                        const claimBtnText = qInfo.canClaim
+                          ? 'รับของรางวัลเควส'
+                          : qInfo.isSubmissionPending && qInfo.requireAdminApproval
+                            ? 'รอแอดมินยืนยัน'
+                            : qInfo.allowPhotoUpload && !qInfo.hasValidPhoto
+                              ? 'รออัปโหลดรูปหลักฐาน'
+                              : qInfo.requireAdminApproval &&
+                                  !qInfo.isSubmissionApproved &&
+                                  qInfo.isSpendMet
+                                ? 'รอส่งคำขอให้แอดมินยืนยัน'
+                                : `ความคืบหน้า ${qInfo.progressPct}%`;
+
+                        return (
+                          <div
+                            key={q.id}
+                            className={`p-4 rounded-2xl border space-y-3 transition-colors ${
+                              qInfo.isClaimed
+                                ? 'bg-emerald-50/60 border-emerald-300'
+                                : qInfo.canClaim
+                                  ? 'bg-amber-50/80 border-amber-400 shadow-xs'
+                                  : 'bg-white border-amber-200'
+                            }`}
+                          >
+                            <div className="flex items-start gap-3">
+                              <RewardThumb
+                                imageUrl={q.rewardImageUrl}
+                                name={q.rewardName}
+                                sizeClass="w-14 h-14"
+                              />
+                              <div className="flex-1 min-w-0 space-y-1">
+                                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                  <p className="text-sm font-extrabold text-red-950 truncate">
+                                    {q.title}
+                                  </p>
+                                  <span
+                                    className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold whitespace-nowrap border ${
+                                      q.questType === 'daily'
+                                        ? 'bg-red-800 text-amber-200 border-amber-400/50'
+                                        : 'bg-amber-100 text-amber-900 border-amber-300'
+                                    }`}
+                                  >
+                                    {q.questType === 'daily' ? 'รายวัน 00:00' : 'ประจำรอบ'}
+                                  </span>
+                                </div>
+                                {q.description && (
+                                  <p className="text-[11px] text-stone-500">
+                                    {q.description}
+                                  </p>
+                                )}
+                                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-100 border border-amber-300 text-amber-950 text-[11px] font-extrabold">
+                                    <Gift className="w-3 h-3 text-red-700" />
+                                    <span>รางวัล: {q.rewardName}</span>
+                                  </span>
+                                  {bonusTaels > 0 && (
+                                    <span className="px-2 py-0.5 rounded-lg bg-emerald-100 border border-emerald-300 text-emerald-900 text-[11px] font-extrabold tabular-nums">
+                                      +{bonusTaels.toLocaleString('th-TH')} ตำลึง
+                                    </span>
+                                  )}
+                                  {qInfo.allowPhotoUpload && (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-sky-100 border border-sky-300 text-sky-900 text-[10px] font-extrabold">
+                                      <Camera className="w-3 h-3" />
+                                      <span>อัปโหลดรูป</span>
+                                    </span>
+                                  )}
+                                  {qInfo.requireAdminApproval && (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-purple-100 border border-purple-300 text-purple-900 text-[10px] font-extrabold">
+                                      <ShieldCheck className="w-3 h-3" />
+                                      <span>ต้องแอดมินยืนยัน</span>
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Quest % Progress Bar (NO Baht spend amounts shown) */}
+                            <div className="space-y-1">
+                              <div className="h-2.5 rounded-full bg-amber-100 overflow-hidden">
+                                <div
+                                  className={`h-full rounded-full transition-all duration-500 ${
+                                    qInfo.isCompleted ? 'bg-emerald-600' : 'bg-amber-500'
+                                  }`}
+                                  style={{ width: `${qInfo.progressPct}%` }}
+                                />
+                              </div>
+                              <div className="flex items-center justify-between gap-2 text-[11px] font-bold">
+                                <span
+                                  className={
+                                    qInfo.isCompleted
+                                      ? 'text-emerald-700'
+                                      : qInfo.isSubmissionRejected
+                                        ? 'text-rose-700'
+                                        : 'text-stone-600'
+                                  }
+                                >
+                                  {progressText}
+                                </span>
+                                <span className="text-red-950 font-extrabold tabular-nums shrink-0">
+                                  {qInfo.progressPct}%
+                                </span>
+                              </div>
+                            </div>
+
+                            {/* Photo Upload & Admin Approval Proof Section */}
+                            {!qInfo.isClaimed &&
+                              (qInfo.allowPhotoUpload || qInfo.requireAdminApproval) && (
+                                <div className="rounded-xl bg-amber-50/70 border border-amber-200/90 p-3 space-y-2.5">
+                                  {qInfo.submission && (
+                                    <div className="flex items-start gap-2.5">
+                                      {qInfo.submission.photoDataUrl && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setLightboxUrl(
+                                              qInfo.submission?.photoDataUrl || null
+                                            )
+                                          }
+                                          className="w-16 h-16 rounded-xl border border-amber-300 overflow-hidden bg-white shrink-0 relative group cursor-pointer"
+                                          title="คลิกดูรูปขนาดเต็ม"
+                                        >
+                                          <img
+                                            src={qInfo.submission.photoDataUrl}
+                                            alt={q.title}
+                                            className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                                          />
+                                        </button>
+                                      )}
+                                      <div className="flex-1 min-w-0 space-y-1 text-[11px]">
+                                        {qInfo.isSubmissionApproved ? (
+                                          <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 border border-emerald-300 text-emerald-900 font-extrabold">
+                                            <ShieldCheck className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                                            <span>แอดมินยืนยันหลักฐานผ่านแล้ว</span>
+                                          </div>
+                                        ) : qInfo.isSubmissionRejected ? (
+                                          <div className="inline-flex items-start gap-1 px-2 py-1 rounded-md bg-rose-100 border border-rose-300 text-rose-900 font-extrabold">
+                                            <XCircle className="w-3.5 h-3.5 text-rose-700 shrink-0 mt-0.5" />
+                                            <span>
+                                              หลักฐานไม่ผ่าน:{' '}
+                                              {qInfo.submission.reviewNote ||
+                                                'กรุณาอัปโหลดรูปใหม่'}
+                                            </span>
+                                          </div>
+                                        ) : qInfo.isSubmissionPending &&
+                                          qInfo.requireAdminApproval ? (
+                                          <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 border border-amber-300 text-amber-900 font-extrabold">
+                                            <Clock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                                            <span>รอแอดมินตรวจสอบและยืนยัน</span>
+                                          </div>
+                                        ) : (
+                                          <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 border border-emerald-300 text-emerald-900 font-extrabold">
+                                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                                            <span>อัปโหลดรูปหลักฐานเรียบร้อยแล้ว</span>
+                                          </div>
+                                        )}
+                                        <p className="text-[10px] text-stone-500">
+                                          ส่งล่าสุด: {qInfo.submission.submittedAt}
+                                          {qInfo.submission.note
+                                            ? ` · "${qInfo.submission.note}"`
+                                            : ''}
+                                        </p>
+                                      </div>
+                                    </div>
+                                  )}
+
+                                  {qInfo.allowPhotoUpload &&
+                                    !qInfo.isSubmissionApproved && (
+                                      <div className="space-y-2">
+                                        <div className="flex flex-wrap items-center gap-2">
+                                          <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-amber-50 border border-amber-300 text-red-950 text-[11px] font-extrabold cursor-pointer shadow-2xs">
+                                            <Camera className="w-3.5 h-3.5 text-red-700" />
+                                            <span>
+                                              {isProcessingPhoto
+                                                ? 'กำลังย่อรูป...'
+                                                : draftPhoto
+                                                  ? 'เปลี่ยนรูปหลักฐาน'
+                                                  : qInfo.submission
+                                                    ? 'เลือกรูปส่งใหม่'
+                                                    : 'เลือกรูปหลักฐาน'}
+                                            </span>
+                                            <input
+                                              type="file"
+                                              accept="image/*"
+                                              disabled={
+                                                isProcessingPhoto || isSubmittingProof
+                                              }
+                                              onChange={(e) => {
+                                                const picked =
+                                                  e.target.files?.[0] || null;
+                                                void handleQuestPhotoSelect(
+                                                  q.id,
+                                                  picked
+                                                );
+                                                e.currentTarget.value = '';
+                                              }}
+                                              className="hidden"
+                                            />
+                                          </label>
+                                          {draftPhoto && (
+                                            <div className="flex items-center gap-1.5">
+                                              <button
+                                                type="button"
+                                                onClick={() => setLightboxUrl(draftPhoto)}
+                                                className="w-10 h-10 rounded-lg border border-amber-400 overflow-hidden bg-white cursor-pointer"
+                                                title="ดูตัวอย่างรูปที่เลือก"
+                                              >
+                                                <img
+                                                  src={draftPhoto}
+                                                  alt="ตัวอย่างรูปหลักฐาน"
+                                                  className="w-full h-full object-cover"
+                                                />
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  setQuestPhotoDrafts((prev) => {
+                                                    const next = { ...prev };
+                                                    delete next[q.id];
+                                                    return next;
+                                                  })
+                                                }
+                                                className="text-[10px] font-bold text-rose-700 hover:underline cursor-pointer"
+                                              >
+                                                ลบรูป
+                                              </button>
+                                            </div>
+                                          )}
+                                        </div>
+
+                                        {draftPhoto && (
+                                          <div className="space-y-1.5">
+                                            <input
+                                              type="text"
+                                              maxLength={180}
+                                              value={proofNote}
+                                              onChange={(e) =>
+                                                setQuestProofNotes((prev) => ({
+                                                  ...prev,
+                                                  [q.id]: e.target.value,
+                                                }))
+                                              }
+                                              placeholder="หมายเหตุถึงแอดมิน (ถ้ามี) เช่น ถ่ายรูปโปรโมทร้านหน้า IG..."
+                                              className="w-full rounded-xl border border-amber-300 bg-white px-3 py-1.5 text-[11px] font-semibold text-red-950 focus:outline-none focus:border-red-800"
+                                            />
+                                            <button
+                                              type="button"
+                                              disabled={
+                                                isProcessingPhoto || isSubmittingProof
+                                              }
+                                              onClick={() =>
+                                                void handleSubmitQuestProof(q, true)
+                                              }
+                                              className="w-full py-2 rounded-xl bg-[#240707] hover:bg-red-900 disabled:opacity-60 text-amber-200 border border-amber-400/50 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                                            >
+                                              <Upload className="w-3.5 h-3.5" />
+                                              <span>
+                                                {isSubmittingProof
+                                                  ? 'กำลังส่งรูปหลักฐาน...'
+                                                  : qInfo.submission
+                                                    ? 'อัปโหลดรูปส่งตรวจใหม่'
+                                                    : 'ส่งรูปหลักฐานเควส'}
+                                              </span>
+                                            </button>
+                                          </div>
+                                        )}
+
+                                        {proofError && (
+                                          <p className="text-[11px] font-bold text-rose-700">
+                                            ⚠️ {proofError}
+                                          </p>
+                                        )}
+                                      </div>
+                                    )}
+
+                                  {!qInfo.allowPhotoUpload &&
+                                    qInfo.requireAdminApproval &&
+                                    qInfo.isSpendMet &&
+                                    !qInfo.isSubmissionApproved &&
+                                    !qInfo.isSubmissionPending && (
+                                      <div className="space-y-1.5">
+                                        <input
+                                          type="text"
+                                          maxLength={180}
+                                          value={proofNote}
+                                          onChange={(e) =>
+                                            setQuestProofNotes((prev) => ({
+                                              ...prev,
+                                              [q.id]: e.target.value,
+                                            }))
+                                          }
+                                          placeholder="หมายเหตุถึงแอดมิน (ถ้ามี)..."
+                                          className="w-full rounded-xl border border-amber-300 bg-white px-3 py-1.5 text-[11px] font-semibold text-red-950 focus:outline-none focus:border-red-800"
+                                        />
+                                        <button
+                                          type="button"
+                                          disabled={isSubmittingProof}
+                                          onClick={() =>
+                                            void handleSubmitQuestProof(q, false)
+                                          }
+                                          className="w-full py-2 rounded-xl bg-[#240707] hover:bg-red-900 disabled:opacity-60 text-amber-200 border border-amber-400/50 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                                        >
+                                          <ShieldCheck className="w-3.5 h-3.5" />
+                                          <span>
+                                            {isSubmittingProof
+                                              ? 'กำลังส่งคำขอ...'
+                                              : 'ส่งคำขอให้แอดมินยืนยันเควส'}
+                                          </span>
+                                        </button>
+                                      </div>
+                                    )}
+                                </div>
+                              )}
+
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                              {qInfo.isClaimed ? (
+                                <div className="flex flex-wrap items-center gap-2 w-full justify-between">
+                                  {isFulfilled ? (
+                                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-100 border border-emerald-300 text-emerald-900 text-[11px] font-extrabold">
+                                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" />
+                                      <span>ได้รับของรางวัลแล้ว</span>
+                                    </span>
+                                  ) : (
+                                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-100 border border-amber-300 text-amber-900 text-[11px] font-extrabold">
+                                      <Clock className="w-3.5 h-3.5 text-amber-700" />
+                                      <span>ยังไม่ได้รับของรางวัล (รอส่งมอบ)</span>
+                                    </span>
+                                  )}
+                                  <span className="text-[10px] text-stone-500 font-semibold">
+                                    กดรับเมื่อ {qInfo.existingClaim?.claimedAt || ''}
+                                  </span>
+                                </div>
+                              ) : (
+                                <div className="w-full flex justify-end">
+                                  <button
+                                    type="button"
+                                    disabled={!qInfo.canClaim}
+                                    onClick={() => {
+                                      setConfirmClaimQuest(q);
+                                      setQuestClaimNote('');
+                                    }}
+                                    className={`px-4 py-2 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors ${
+                                      qInfo.canClaim
+                                        ? 'bg-red-800 hover:bg-red-900 text-amber-100 border border-amber-400/60 cursor-pointer shadow-xs'
+                                        : 'bg-stone-100 text-stone-400 border border-stone-200 cursor-not-allowed'
+                                    }`}
+                                  >
+                                    <Target className="w-3.5 h-3.5" />
+                                    <span>{claimBtnText}</span>
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+            </div>
+          )}
 
           {/* Row 3: Rewards Catalog (with Stock, Image, & Self-Redeem) + Redemption History */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
@@ -866,27 +1551,116 @@ export const MemberPortalView: React.FC<MemberPortalViewProps> = ({
               )}
             </div>
 
-            {/* Redemption History (POS Purchase History intentionally hidden from Member View) */}
+            {/* Redemption & Quest Claim History (POS Purchase History intentionally hidden from Member View) */}
             <div className="lg:col-span-5 bg-[#fffdf8] rounded-3xl border border-amber-300/85 p-6 shadow-xs space-y-3">
-              <h3 className="text-base font-extrabold text-red-950 flex items-center gap-2">
-                <History className="w-5 h-5 text-red-700" />
-                <span>ประวัติการแลกรางวัล ({memberRedemptions.length})</span>
-              </h3>
-              {memberRedemptions.length === 0 ? (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-base font-extrabold text-red-950 flex items-center gap-2">
+                  <History className="w-5 h-5 text-red-700" />
+                  <span>ประวัติรับของรางวัล</span>
+                </h3>
+                <div className="inline-flex rounded-xl border border-amber-200 bg-white p-0.5 text-[11px] font-extrabold">
+                  <button
+                    type="button"
+                    onClick={() => setHistoryTab('redemptions')}
+                    className={`px-2.5 py-1 rounded-lg cursor-pointer transition-colors tabular-nums ${
+                      historyTab === 'redemptions'
+                        ? 'bg-red-800 text-amber-200'
+                        : 'text-stone-600 hover:bg-amber-50'
+                    }`}
+                  >
+                    แลกตำลึง ({memberRedemptions.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setHistoryTab('quests')}
+                    className={`px-2.5 py-1 rounded-lg cursor-pointer transition-colors tabular-nums ${
+                      historyTab === 'quests'
+                        ? 'bg-red-800 text-amber-200'
+                        : 'text-stone-600 hover:bg-amber-50'
+                    }`}
+                  >
+                    เควส ({memberQuestClaims.length})
+                  </button>
+                </div>
+              </div>
+
+              {historyTab === 'redemptions' ? (
+                memberRedemptions.length === 0 ? (
+                  <p className="py-10 text-center text-xs text-stone-400 border border-dashed border-amber-200 rounded-2xl">
+                    ยังไม่มีประวัติการแลกของรางวัลด้วยตำลึงทอง
+                  </p>
+                ) : (
+                  <div className="space-y-2.5 max-h-[520px] overflow-y-auto pr-1">
+                    {memberRedemptions.map((rec) => {
+                      const matchedReward = sanitizedConfig.rewards.find(
+                        (rw) => rw.id === rec.rewardId
+                      );
+                      const isFulfilled = Boolean(rec.isFulfilled);
+
+                      return (
+                        <div
+                          key={rec.id}
+                          className={`p-3.5 rounded-2xl border flex items-start justify-between gap-3 text-xs ${
+                            isFulfilled
+                              ? 'bg-emerald-50/75 border-emerald-200'
+                              : 'bg-amber-50/70 border-amber-200'
+                          }`}
+                        >
+                          <div className="flex items-start gap-2.5 min-w-0">
+                            <RewardThumb
+                              imageUrl={matchedReward?.imageUrl}
+                              name={rec.rewardName}
+                              sizeClass="w-11 h-11"
+                            />
+                            <div className="min-w-0 space-y-1">
+                              <p className="font-extrabold text-red-950 truncate">
+                                {rec.rewardName}
+                              </p>
+                              <p className="text-[11px] text-stone-500">
+                                แลกเมื่อ {rec.redeemedAt} {rec.note ? `· ${rec.note}` : ''}
+                              </p>
+                              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                {isFulfilled ? (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-100 border border-emerald-300 text-emerald-900 text-[10px] font-extrabold">
+                                    <CheckCircle2 className="w-3 h-3 text-emerald-700" />
+                                    <span>ได้รับของรางวัลแล้ว</span>
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-extrabold">
+                                    <Clock className="w-3 h-3 text-amber-700" />
+                                    <span>ยังไม่ได้รับของรางวัล (รอส่งมอบ)</span>
+                                  </span>
+                                )}
+                                {isFulfilled && rec.fulfilledAt && (
+                                  <span className="text-[10px] text-emerald-800/80 font-semibold">
+                                    {rec.fulfilledAt}
+                                    {rec.fulfilledBy ? ` · โดย ${rec.fulfilledBy}` : ''}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                          <span className="font-extrabold text-amber-800 whitespace-nowrap tabular-nums shrink-0">
+                            -{rec.taelsSpent.toLocaleString('th-TH')} ตำลึง
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )
+              ) : memberQuestClaims.length === 0 ? (
                 <p className="py-10 text-center text-xs text-stone-400 border border-dashed border-amber-200 rounded-2xl">
-                  ยังไม่มีประวัติการแลกของรางวัล
+                  ยังไม่มีประวัติการรับของรางวัลจากเควส
                 </p>
               ) : (
                 <div className="space-y-2.5 max-h-[520px] overflow-y-auto pr-1">
-                  {memberRedemptions.map((rec) => {
-                    const matchedReward = sanitizedConfig.rewards.find(
-                      (rw) => rw.id === rec.rewardId
-                    );
-                    const isFulfilled = Boolean(rec.isFulfilled);
+                  {memberQuestClaims.map((cl) => {
+                    const isFulfilled = Boolean(cl.isFulfilled);
+                    const bonusTaels = Math.max(0, Number(cl.rewardTaels || 0));
 
                     return (
                       <div
-                        key={rec.id}
+                        key={cl.id}
                         className={`p-3.5 rounded-2xl border flex items-start justify-between gap-3 text-xs ${
                           isFulfilled
                             ? 'bg-emerald-50/75 border-emerald-200'
@@ -895,16 +1669,16 @@ export const MemberPortalView: React.FC<MemberPortalViewProps> = ({
                       >
                         <div className="flex items-start gap-2.5 min-w-0">
                           <RewardThumb
-                            imageUrl={matchedReward?.imageUrl}
-                            name={rec.rewardName}
+                            imageUrl={cl.rewardImageUrl}
+                            name={cl.rewardName}
                             sizeClass="w-11 h-11"
                           />
                           <div className="min-w-0 space-y-1">
                             <p className="font-extrabold text-red-950 truncate">
-                              {rec.rewardName}
+                              {cl.rewardName}
                             </p>
                             <p className="text-[11px] text-stone-500">
-                              แลกเมื่อ {rec.redeemedAt} {rec.note ? `· ${rec.note}` : ''}
+                              {cl.questTitle} ({cl.questType === 'daily' ? 'รายวัน' : 'ประจำรอบ'}) · รับเมื่อ {cl.claimedAt}
                             </p>
                             <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                               {isFulfilled ? (
@@ -918,18 +1692,20 @@ export const MemberPortalView: React.FC<MemberPortalViewProps> = ({
                                   <span>ยังไม่ได้รับของรางวัล (รอส่งมอบ)</span>
                                 </span>
                               )}
-                              {isFulfilled && rec.fulfilledAt && (
+                              {isFulfilled && cl.fulfilledAt && (
                                 <span className="text-[10px] text-emerald-800/80 font-semibold">
-                                  {rec.fulfilledAt}
-                                  {rec.fulfilledBy ? ` · โดย ${rec.fulfilledBy}` : ''}
+                                  {cl.fulfilledAt}
+                                  {cl.fulfilledBy ? ` · โดย ${cl.fulfilledBy}` : ''}
                                 </span>
                               )}
                             </div>
                           </div>
                         </div>
-                        <span className="font-extrabold text-amber-800 whitespace-nowrap tabular-nums shrink-0">
-                          -{rec.taelsSpent.toLocaleString('th-TH')} ตำลึง
-                        </span>
+                        {bonusTaels > 0 && (
+                          <span className="font-extrabold text-emerald-700 whitespace-nowrap tabular-nums shrink-0">
+                            +{bonusTaels.toLocaleString('th-TH')} ตำลึง
+                          </span>
+                        )}
                       </div>
                     );
                   })}
@@ -1023,26 +1799,112 @@ export const MemberPortalView: React.FC<MemberPortalViewProps> = ({
                 />
               </div>
 
+                <div className="flex gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={isRedeeming}
+                    onClick={() => setConfirmRedeemReward(null)}
+                    className="flex-1 py-2.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 text-xs font-bold cursor-pointer"
+                  >
+                    ยกเลิก
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isRedeeming}
+                    onClick={() => void handleConfirmMemberRedeem()}
+                    className="flex-1 py-2.5 rounded-xl bg-red-800 hover:bg-red-900 disabled:opacity-60 text-amber-100 border border-amber-400/50 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>
+                      {isRedeeming
+                        ? 'กำลังดำเนินการ...'
+                        : `ยืนยันแลกเปลี่ยน & หัก ${confirmRedeemReward.taelsRequired} ตำลึง`}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+        {/* Member Quest Claim Confirmation Modal */}
+        {confirmClaimQuest && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#140303]/80 backdrop-blur-xs p-4"
+            onClick={() => !isClaimingQuest && setConfirmClaimQuest(null)}
+          >
+            <div
+              className="bg-[#fffdf8] w-full max-w-md rounded-3xl border-2 border-amber-500/70 p-6 shadow-2xl space-y-4"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between border-b border-amber-200 pb-3">
+                <h4 className="text-base font-extrabold text-red-950 flex items-center gap-2">
+                  <Target className="w-5 h-5 text-red-700" />
+                  <span>ยืนยันรับของรางวัลจากเควส</span>
+                </h4>
+                <button
+                  type="button"
+                  disabled={isClaimingQuest}
+                  onClick={() => setConfirmClaimQuest(null)}
+                  className="p-1.5 rounded-xl text-stone-400 hover:bg-red-50 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-4 rounded-2xl bg-[#240707] text-amber-50 border border-amber-500/45 flex items-center gap-3.5">
+                <RewardThumb
+                  imageUrl={confirmClaimQuest.rewardImageUrl}
+                  name={confirmClaimQuest.rewardName}
+                  sizeClass="w-16 h-16"
+                />
+                <div className="min-w-0 flex-1">
+                  <p className="text-[11px] text-amber-300/80 font-bold">
+                    {confirmClaimQuest.title} (
+                    {confirmClaimQuest.questType === 'daily' ? 'เควสรายวัน' : 'เควสประจำรอบ'})
+                  </p>
+                  <p className="text-base font-extrabold text-amber-100 truncate">
+                    {confirmClaimQuest.rewardName}
+                  </p>
+                  {Number(confirmClaimQuest.rewardTaels || 0) > 0 && (
+                    <p className="text-xs font-extrabold text-emerald-300 tabular-nums mt-0.5">
+                      โบนัสพิเศษ +{Number(confirmClaimQuest.rewardTaels).toLocaleString('th-TH')} ตำลึงทอง
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-red-950 mb-1">
+                  หมายเหตุถึง Admin / ร้านค้า (ถ้ามี)
+                </label>
+                <input
+                  type="text"
+                  maxLength={180}
+                  value={questClaimNote}
+                  onChange={(e) => setQuestClaimNote(e.target.value)}
+                  placeholder="เช่น ขอรับที่สาขา / หมายเหตุเพิ่มเติม..."
+                  className="w-full rounded-xl border border-amber-300 bg-white px-3 py-2 text-xs font-semibold text-red-950 focus:outline-none focus:border-red-800"
+                />
+              </div>
+
               <div className="flex gap-2 pt-1">
                 <button
                   type="button"
-                  disabled={isRedeeming}
-                  onClick={() => setConfirmRedeemReward(null)}
+                  disabled={isClaimingQuest}
+                  onClick={() => setConfirmClaimQuest(null)}
                   className="flex-1 py-2.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 text-xs font-bold cursor-pointer"
                 >
                   ยกเลิก
                 </button>
                 <button
                   type="button"
-                  disabled={isRedeeming}
-                  onClick={() => void handleConfirmMemberRedeem()}
+                  disabled={isClaimingQuest}
+                  onClick={() => void handleConfirmMemberClaimQuest()}
                   className="flex-1 py-2.5 rounded-xl bg-red-800 hover:bg-red-900 disabled:opacity-60 text-amber-100 border border-amber-400/50 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <CheckCircle2 className="w-4 h-4" />
                   <span>
-                    {isRedeeming
-                      ? 'กำลังดำเนินการ...'
-                      : `ยืนยันแลกเปลี่ยน & หัก ${confirmRedeemReward.taelsRequired} ตำลึง`}
+                    {isClaimingQuest ? 'กำลังบันทึก...' : 'ยืนยันรับของรางวัลเควส'}
                   </span>
                 </button>
               </div>

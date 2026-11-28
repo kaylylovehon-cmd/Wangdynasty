@@ -33,6 +33,7 @@ import {
   unlockAudioContext,
 } from '../data/catalogs';
 import type {
+  GoldTaelConfig,
   Member,
   MenuItem,
   ShopCartItem,
@@ -47,6 +48,12 @@ import {
   buildKitchenDishSummary,
   parseChecklistLabel,
 } from '../utils/kitchen';
+import {
+  buildMemberPosAccumulations,
+  resolveMemberTaelMultiplier,
+  sanitizeDailySpendLimitBaht,
+} from '../utils/goldTaels';
+import { toLocalDateStr } from '../utils/payroll';
 import { StoreLogo } from './StoreLogo';
 
 interface ShopViewProps {
@@ -63,6 +70,7 @@ interface ShopViewProps {
   menuPriceOverrides: Record<string, number>;
   members: Member[];
   questConfigs: StoreQuestConfig[];
+  goldTaelConfig: GoldTaelConfig;
   customerNameInput: string;
   bagCount: number;
   onChangeBagCount: (count: number) => void;
@@ -108,6 +116,7 @@ export const ShopView: React.FC<ShopViewProps> = ({
   menuPriceOverrides,
   members,
   questConfigs,
+  goldTaelConfig,
   customerNameInput,
   bagCount,
   onChangeBagCount,
@@ -286,6 +295,23 @@ export const ShopView: React.FC<ShopViewProps> = ({
   const selectedMemberDays = selectedMember
     ? getMemberDaysRemaining(selectedMember.expiresAt)
     : 0;
+  const dailySpendLimitBaht = sanitizeDailySpendLimitBaht(
+    goldTaelConfig?.dailySpendLimitBaht
+  );
+  const selectedMemberDailyStats =
+    selectedMember && dailySpendLimitBaht !== null
+      ? buildMemberPosAccumulations({
+          members: [selectedMember],
+          shopOrders,
+          redemptions: [],
+          questClaims: [],
+          goldTaelConfig,
+          startDate: '',
+          endDate: '',
+          storeId: 'all',
+          nowDateKey: toLocalDateStr(new Date()),
+        })[0] || null
+      : null;
 
   const activeQuestCfg = mergedQuests.find((q) => q.storeId === storeObj.id);
   const activeQuestMetrics =
@@ -757,13 +783,25 @@ export const ShopView: React.FC<ShopViewProps> = ({
                     <div
                       className={`p-3 rounded-2xl border space-y-1.5 text-xs ${selectedMemberTier.pickerCardBg}`}
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span
-                          className={`px-2.5 py-0.5 rounded-lg font-extrabold truncate ${selectedMemberTier.nameBg}`}
-                        >
-                          👑 {selectedMember.name} · {selectedMemberTier.label} (
-                          {selectedMemberTier.discount}%)
-                        </span>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                          <span
+                            className={`px-2.5 py-0.5 rounded-lg font-extrabold truncate ${selectedMemberTier.nameBg}`}
+                          >
+                            👑 {selectedMember.name} · {selectedMemberTier.label} (
+                            {selectedMemberTier.discount}%)
+                          </span>
+                          {resolveMemberTaelMultiplier(goldTaelConfig, selectedMember.tier) !==
+                            1 && (
+                            <span className="px-2 py-0.5 rounded-md bg-amber-300 text-red-950 font-extrabold text-[11px] tabular-nums shrink-0">
+                              ตำลึงทอง ×
+                              {resolveMemberTaelMultiplier(
+                                goldTaelConfig,
+                                selectedMember.tier
+                              )}
+                            </span>
+                          )}
+                        </div>
                         <button
                           type="button"
                           onClick={onClearSelectedMember}
@@ -787,6 +825,38 @@ export const ShopView: React.FC<ShopViewProps> = ({
                           </span>
                         )}
                       </div>
+                      {dailySpendLimitBaht !== null && selectedMemberDailyStats && (
+                        <div className="pt-1.5 border-t border-black/15 space-y-1 text-[11px]">
+                          <div className="flex items-center justify-between gap-2 font-bold tabular-nums">
+                            <span>ลิมิตสะสมตำลึงวันนี้ (รี 00:00 น.)</span>
+                            <span>
+                              {selectedMemberDailyStats.todayQualifyingPosSpend.toLocaleString('th-TH')}{' '}
+                              / {dailySpendLimitBaht.toLocaleString('th-TH')} ฿ (เหลือ{' '}
+                              {(selectedMemberDailyStats.todayRemainingLimitBaht ?? 0).toLocaleString('th-TH')}{' '}
+                              ฿)
+                            </span>
+                          </div>
+                          {selectedMemberDailyStats.isDailyLimitReached ? (
+                            <p className="px-2 py-1 rounded-lg bg-rose-600 text-white font-extrabold">
+                              ⚠️ ลูกค้าซื้อถึงลิมิตสะสมตำลึงวันนี้แล้ว (บิลนี้จะยังไม่เพิ่มตำลึงจนถึง 00:00 น.)
+                            </p>
+                          ) : (
+                            posStoreTotal > 0 &&
+                            selectedMemberDailyStats.todayRawPosSpend + posStoreTotal >
+                              dailySpendLimitBaht && (
+                              <p className="px-2 py-1 rounded-lg bg-amber-400 text-slate-950 font-extrabold tabular-nums">
+                                ⚠️ บิลนี้เกินลิมิตที่เหลือของวันนี้ +
+                                {(
+                                  selectedMemberDailyStats.todayRawPosSpend +
+                                  posStoreTotal -
+                                  dailySpendLimitBaht
+                                ).toLocaleString('th-TH')}{' '}
+                                ฿ (ส่วนเกินจะไม่นำไปคิดตำลึงทอง)
+                              </p>
+                            )
+                          )}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

@@ -41,6 +41,8 @@ import {
 import type {
   AttendanceLog,
   GoldTaelConfig,
+  GoldTaelQuestClaim,
+  GoldTaelQuestSubmission,
   GoldTaelRedemption,
   GoldTaelResetLog,
   GoldTaelRewardItem,
@@ -83,10 +85,19 @@ interface WangdynastyViewProps {
   lsInventoryBalances: Record<string, number>;
   goldTaelConfig: GoldTaelConfig;
   goldTaelRedemptions: GoldTaelRedemption[];
+  goldTaelQuestClaims: GoldTaelQuestClaim[];
+  goldTaelQuestSubmissions: GoldTaelQuestSubmission[];
   goldTaelResetLogs: GoldTaelResetLog[];
   members: Member[];
   shopOrders: ShopOrder[];
   isFullAdmin: boolean;
+  questSubmissionsFocusNonce?: number;
+  onReviewGoldTaelQuestSubmission: (payload: {
+    submissionId: number;
+    decision: 'approved' | 'rejected';
+    reviewNote?: string;
+  }) => Promise<boolean>;
+  onDeleteGoldTaelQuestSubmission: (submissionId: number) => Promise<void>;
   onSwitchTab: (tab: WangdynastyTab) => void;
   onSetPayoutStatusFilter: (filter: 'all' | 'paid' | 'unpaid') => void;
   onSaveRolePaymentRules: (nextRules: RolePaymentRule[]) => Promise<boolean>;
@@ -108,6 +119,11 @@ interface WangdynastyViewProps {
     nextFulfilled: boolean
   ) => Promise<void>;
   onDeleteGoldTaelRedemption: (redemptionId: number) => Promise<void>;
+  onToggleQuestClaimFulfilled: (
+    claimId: number,
+    nextFulfilled: boolean
+  ) => Promise<void>;
+  onDeleteGoldTaelQuestClaim: (claimId: number) => Promise<void>;
   onDeleteCustomerAccumulationRange: (payload: {
     startDate: string;
     endDate: string;
@@ -158,10 +174,15 @@ export const WangdynastyView: React.FC<WangdynastyViewProps> = ({
   lsInventoryBalances,
   goldTaelConfig,
   goldTaelRedemptions,
+  goldTaelQuestClaims,
+  goldTaelQuestSubmissions,
   goldTaelResetLogs,
   members,
   shopOrders,
   isFullAdmin,
+  questSubmissionsFocusNonce,
+  onReviewGoldTaelQuestSubmission,
+  onDeleteGoldTaelQuestSubmission,
   onSwitchTab,
   onSetPayoutStatusFilter,
   onSaveRolePaymentRules,
@@ -170,6 +191,8 @@ export const WangdynastyView: React.FC<WangdynastyViewProps> = ({
   onRedeemGoldTaelReward,
   onToggleRedemptionFulfilled,
   onDeleteGoldTaelRedemption,
+  onToggleQuestClaimFulfilled,
+  onDeleteGoldTaelQuestClaim,
   onDeleteCustomerAccumulationRange,
   onCalculateSalaryNow,
   onAddManualWeeklySalary,
@@ -1070,27 +1093,44 @@ export const WangdynastyView: React.FC<WangdynastyViewProps> = ({
                 </button>
               )}
 
-              {isFullAdmin && (
-                <button
-                  type="button"
-                  onClick={() => onSwitchTab('gold_taels')}
-                  className={`w-full px-4 py-3.5 rounded-2xl text-sm font-extrabold transition-all cursor-pointer flex items-center justify-between gap-2 text-left ${
-                    activeTab === 'gold_taels'
-                      ? 'bg-red-800 text-amber-100 border border-amber-400/50 shadow-sm'
-                      : 'text-red-950 hover:bg-red-50'
-                  }`}
-                >
-                  <span className="flex items-center gap-2.5">
-                    <Coins
-                      className={`w-5 h-5 ${
-                        activeTab === 'gold_taels' ? 'text-amber-300' : 'text-amber-600'
-                      }`}
-                    />
-                    <span>6. สะสมตำลึงทอง</span>
-                  </span>
-                  <ChevronRight className="w-4 h-4 opacity-60 hidden lg:block" />
-                </button>
-              )}
+              {isFullAdmin && (() => {
+                const approvalQuestIdSet = new Set(
+                  (goldTaelConfig?.quests || [])
+                    .filter((q) => Boolean(q.requireAdminApproval))
+                    .map((q) => String(q.id))
+                );
+                const pendingSubmissionsCount = (goldTaelQuestSubmissions || []).filter(
+                  (s) => s.status === 'pending' && approvalQuestIdSet.has(String(s.questId))
+                ).length;
+                return (
+                  <button
+                    type="button"
+                    onClick={() => onSwitchTab('gold_taels')}
+                    className={`w-full px-4 py-3.5 rounded-2xl text-sm font-extrabold transition-all cursor-pointer flex items-center justify-between gap-2 text-left ${
+                      activeTab === 'gold_taels'
+                        ? 'bg-red-800 text-amber-100 border border-amber-400/50 shadow-sm'
+                        : 'text-red-950 hover:bg-red-50'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Coins
+                        className={`w-5 h-5 ${
+                          activeTab === 'gold_taels' ? 'text-amber-300' : 'text-amber-600'
+                        }`}
+                      />
+                      <span>6. สะสมตำลึงทอง</span>
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {pendingSubmissionsCount > 0 && (
+                        <span className="px-2 py-0.5 rounded-full bg-amber-400 text-red-950 text-[10px] font-extrabold tabular-nums">
+                          ตรวจ {pendingSubmissionsCount}
+                        </span>
+                      )}
+                      <ChevronRight className="w-4 h-4 opacity-60 hidden lg:block" />
+                    </div>
+                  </button>
+                );
+              })()}
 
               {isFullAdmin && (
                 <button
@@ -1117,9 +1157,18 @@ export const WangdynastyView: React.FC<WangdynastyViewProps> = ({
               )}
 
               {isFullAdmin && (() => {
-                const pendingRedemptionsCount = (goldTaelRedemptions || []).filter(
-                  (r) => !r.isFulfilled
+                const approvalQuestIdSet = new Set(
+                  (goldTaelConfig?.quests || [])
+                    .filter((q) => Boolean(q.requireAdminApproval))
+                    .map((q) => String(q.id))
+                );
+                const pendingSubmissionsCount = (goldTaelQuestSubmissions || []).filter(
+                  (s) => s.status === 'pending' && approvalQuestIdSet.has(String(s.questId))
                 ).length;
+                const pendingRedemptionsCount =
+                  (goldTaelRedemptions || []).filter((r) => !r.isFulfilled).length +
+                  (goldTaelQuestClaims || []).filter((c) => !c.isFulfilled).length;
+                const totalTab8Badge = pendingRedemptionsCount + pendingSubmissionsCount;
                 return (
                   <button
                     type="button"
@@ -1141,9 +1190,9 @@ export const WangdynastyView: React.FC<WangdynastyViewProps> = ({
                       <span>8. ลูกค้าแลกของรางวัล</span>
                     </span>
                     <div className="flex items-center gap-1.5">
-                      {pendingRedemptionsCount > 0 && (
+                      {totalTab8Badge > 0 && (
                         <span className="px-2 py-0.5 rounded-full bg-amber-400 text-red-950 text-[10px] font-extrabold tabular-nums">
-                          รอรับ {pendingRedemptionsCount}
+                          รอ {totalTab8Badge}
                         </span>
                       )}
                       <ChevronRight className="w-4 h-4 opacity-60 hidden lg:block" />
@@ -2627,6 +2676,8 @@ export const WangdynastyView: React.FC<WangdynastyViewProps> = ({
                 isSupremeAdmin={isFullAdmin}
                 goldTaelConfig={goldTaelConfig}
                 goldTaelRedemptions={goldTaelRedemptions}
+                goldTaelQuestClaims={goldTaelQuestClaims}
+                goldTaelQuestSubmissions={goldTaelQuestSubmissions}
                 goldTaelResetLogs={goldTaelResetLogs}
                 members={members}
                 shopOrders={shopOrders}
@@ -2634,6 +2685,8 @@ export const WangdynastyView: React.FC<WangdynastyViewProps> = ({
                 onConfirmMonthlyGoldTaelReset={onConfirmMonthlyGoldTaelReset}
                 onRedeemGoldTaelReward={onRedeemGoldTaelReward}
                 onDeleteGoldTaelRedemption={onDeleteGoldTaelRedemption}
+                onReviewGoldTaelQuestSubmission={onReviewGoldTaelQuestSubmission}
+                onDeleteGoldTaelQuestSubmission={onDeleteGoldTaelQuestSubmission}
               />
             )}
 
@@ -2645,6 +2698,7 @@ export const WangdynastyView: React.FC<WangdynastyViewProps> = ({
                 shopOrders={shopOrders}
                 goldTaelConfig={goldTaelConfig}
                 goldTaelRedemptions={goldTaelRedemptions}
+                goldTaelQuestClaims={goldTaelQuestClaims}
                 onDeleteCustomerAccumulationRange={onDeleteCustomerAccumulationRange}
               />
             )}
@@ -2654,10 +2708,17 @@ export const WangdynastyView: React.FC<WangdynastyViewProps> = ({
               <CustomerRedemptionsTabContent
                 isFullAdmin={isFullAdmin}
                 goldTaelRedemptions={goldTaelRedemptions}
+                goldTaelQuestClaims={goldTaelQuestClaims}
+                goldTaelQuestSubmissions={goldTaelQuestSubmissions}
                 goldTaelConfig={goldTaelConfig}
                 members={members}
+                focusSubmissionsNonce={questSubmissionsFocusNonce}
                 onToggleRedemptionFulfilled={onToggleRedemptionFulfilled}
                 onDeleteGoldTaelRedemption={onDeleteGoldTaelRedemption}
+                onToggleQuestClaimFulfilled={onToggleQuestClaimFulfilled}
+                onDeleteGoldTaelQuestClaim={onDeleteGoldTaelQuestClaim}
+                onReviewGoldTaelQuestSubmission={onReviewGoldTaelQuestSubmission}
+                onDeleteGoldTaelQuestSubmission={onDeleteGoldTaelQuestSubmission}
               />
             )}
           </div>

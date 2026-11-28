@@ -38,12 +38,44 @@ service cloud.firestore {
         && (!data.keys().hasAny(['goldTaelConfig']) || (
           data.goldTaelConfig is map
           && data.goldTaelConfig.keys().hasAll(['bahtPerTael', 'rewards'])
+          && data.goldTaelConfig.keys().hasOnly([
+            'bahtPerTael', 'taelMultiplier', 'tierMultipliers', 'dailySpendLimitBaht',
+            'rewards', 'quests', 'posterUrls',
+            'activeCycleStartIso', 'lastResetMonthKey', 'lastResetBy', 'lastResetAtIso',
+            'updatedBy', 'updatedAtIso'
+          ])
           && data.goldTaelConfig.bahtPerTael is number
           && data.goldTaelConfig.bahtPerTael >= 1
           && data.goldTaelConfig.bahtPerTael <= 100000000
+          && (!data.goldTaelConfig.keys().hasAny(['taelMultiplier']) || (
+            data.goldTaelConfig.taelMultiplier is number
+            && data.goldTaelConfig.taelMultiplier >= 0.1
+            && data.goldTaelConfig.taelMultiplier <= 1000
+          ))
+          && (!data.goldTaelConfig.keys().hasAny(['tierMultipliers']) || (
+            data.goldTaelConfig.tierMultipliers is map
+            && data.goldTaelConfig.tierMultipliers.keys().hasOnly(['VVIP', 'SILVER', 'GOLD', 'RED', 'BLACK'])
+            && (!data.goldTaelConfig.tierMultipliers.keys().hasAny(['VVIP']) || (data.goldTaelConfig.tierMultipliers.VVIP is number && data.goldTaelConfig.tierMultipliers.VVIP >= 0.1 && data.goldTaelConfig.tierMultipliers.VVIP <= 1000))
+            && (!data.goldTaelConfig.tierMultipliers.keys().hasAny(['SILVER']) || (data.goldTaelConfig.tierMultipliers.SILVER is number && data.goldTaelConfig.tierMultipliers.SILVER >= 0.1 && data.goldTaelConfig.tierMultipliers.SILVER <= 1000))
+            && (!data.goldTaelConfig.tierMultipliers.keys().hasAny(['GOLD']) || (data.goldTaelConfig.tierMultipliers.GOLD is number && data.goldTaelConfig.tierMultipliers.GOLD >= 0.1 && data.goldTaelConfig.tierMultipliers.GOLD <= 1000))
+            && (!data.goldTaelConfig.tierMultipliers.keys().hasAny(['RED']) || (data.goldTaelConfig.tierMultipliers.RED is number && data.goldTaelConfig.tierMultipliers.RED >= 0.1 && data.goldTaelConfig.tierMultipliers.RED <= 1000))
+            && (!data.goldTaelConfig.tierMultipliers.keys().hasAny(['BLACK']) || (data.goldTaelConfig.tierMultipliers.BLACK is number && data.goldTaelConfig.tierMultipliers.BLACK >= 0.1 && data.goldTaelConfig.tierMultipliers.BLACK <= 1000))
+          ))
+          && (!data.goldTaelConfig.keys().hasAny(['dailySpendLimitBaht']) || (
+            data.goldTaelConfig.dailySpendLimitBaht == null || (
+              data.goldTaelConfig.dailySpendLimitBaht is number
+              && data.goldTaelConfig.dailySpendLimitBaht >= 0
+              && data.goldTaelConfig.dailySpendLimitBaht <= 100000000
+            )
+          ))
           && data.goldTaelConfig.rewards is list
           && data.goldTaelConfig.rewards.size() <= 50
           && (data.goldTaelConfig.rewards.size() == 0 || data.goldTaelConfig.rewards[0] is map)
+          && (!data.goldTaelConfig.keys().hasAny(['quests']) || (
+            data.goldTaelConfig.quests is list
+            && data.goldTaelConfig.quests.size() <= 30
+            && (data.goldTaelConfig.quests.size() == 0 || data.goldTaelConfig.quests[0] is map)
+          ))
           && (!data.goldTaelConfig.keys().hasAny(['posterUrls']) || (
             data.goldTaelConfig.posterUrls is list
             && data.goldTaelConfig.posterUrls.size() <= 10
@@ -53,6 +85,8 @@ service cloud.firestore {
           && (!data.goldTaelConfig.keys().hasAny(['lastResetMonthKey']) || (data.goldTaelConfig.lastResetMonthKey is string && data.goldTaelConfig.lastResetMonthKey.size() <= 20))
           && (!data.goldTaelConfig.keys().hasAny(['lastResetBy']) || (data.goldTaelConfig.lastResetBy is string && data.goldTaelConfig.lastResetBy.size() <= 120))
           && (!data.goldTaelConfig.keys().hasAny(['lastResetAtIso']) || (data.goldTaelConfig.lastResetAtIso is string && data.goldTaelConfig.lastResetAtIso.size() <= 64))
+          && (!data.goldTaelConfig.keys().hasAny(['updatedBy']) || (data.goldTaelConfig.updatedBy is string && data.goldTaelConfig.updatedBy.size() <= 120))
+          && (!data.goldTaelConfig.keys().hasAny(['updatedAtIso']) || (data.goldTaelConfig.updatedAtIso is string && data.goldTaelConfig.updatedAtIso.size() <= 64))
         ))
         && data.updatedAt is timestamp;
     }
@@ -395,6 +429,82 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidGoldTaelQuestClaim(data) {
+      return data.keys().hasAll([
+          'workspaceId', 'id', 'questId', 'questTitle', 'questType',
+          'targetSpendBaht', 'rewardName', 'rewardTaels', 'claimPeriodKey',
+          'memberId', 'memberName', 'memberCode', 'claimedBy', 'claimedAt',
+          'actorUid', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'workspaceId', 'id', 'questId', 'questTitle', 'questType',
+          'targetSpendBaht', 'rewardName', 'rewardTaels', 'rewardImageUrl',
+          'claimPeriodKey', 'memberId', 'memberName', 'memberCode',
+          'claimedBy', 'claimedAt', 'claimedAtIso', 'note',
+          'isFulfilled', 'fulfilledBy', 'fulfilledAt', 'fulfilledAtIso',
+          'actorUid', 'createdAt'
+        ])
+        && isValidWorkspaceId(data)
+        && data.id is number
+        && data.questId is string && data.questId.size() >= 1 && data.questId.size() <= 64
+        && data.questTitle is string && data.questTitle.size() >= 1 && data.questTitle.size() <= 120
+        && data.questType in ['daily', 'cycle']
+        && data.targetSpendBaht is number && data.targetSpendBaht >= 0 && data.targetSpendBaht <= 100000000
+        && data.rewardName is string && data.rewardName.size() >= 1 && data.rewardName.size() <= 120
+        && data.rewardTaels is number && data.rewardTaels >= 0 && data.rewardTaels <= 100000
+        && (!data.keys().hasAny(['rewardImageUrl']) || (data.rewardImageUrl is string && data.rewardImageUrl.size() <= 500))
+        && data.claimPeriodKey is string && data.claimPeriodKey.size() >= 1 && data.claimPeriodKey.size() <= 64
+        && data.memberId is number
+        && data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 120
+        && data.memberCode is string && data.memberCode.size() <= 40
+        && data.claimedBy is string && data.claimedBy.size() >= 1 && data.claimedBy.size() <= 120
+        && data.claimedAt is string && data.claimedAt.size() <= 80
+        && (!data.keys().hasAny(['claimedAtIso']) || (data.claimedAtIso is string && data.claimedAtIso.size() <= 64))
+        && (!data.keys().hasAny(['note']) || (data.note is string && data.note.size() <= 200))
+        && (!data.keys().hasAny(['isFulfilled']) || data.isFulfilled is bool)
+        && (!data.keys().hasAny(['fulfilledBy']) || (data.fulfilledBy is string && data.fulfilledBy.size() <= 120))
+        && (!data.keys().hasAny(['fulfilledAt']) || (data.fulfilledAt is string && data.fulfilledAt.size() <= 80))
+        && (!data.keys().hasAny(['fulfilledAtIso']) || (data.fulfilledAtIso is string && data.fulfilledAtIso.size() <= 64))
+        && data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
+    function isValidGoldTaelQuestSubmission(data) {
+      return data.keys().hasAll([
+          'workspaceId', 'id', 'questId', 'questTitle', 'questType',
+          'periodKey', 'memberId', 'memberName', 'memberCode',
+          'status', 'submittedAt', 'actorUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'workspaceId', 'id', 'questId', 'questTitle', 'questType',
+          'periodKey', 'memberId', 'memberName', 'memberCode',
+          'photoDataUrl', 'note', 'status', 'submittedAt', 'submittedAtIso',
+          'reviewedBy', 'reviewedAt', 'reviewedAtIso', 'reviewNote',
+          'actorUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidWorkspaceId(data)
+        && data.id is number
+        && data.questId is string && data.questId.size() >= 1 && data.questId.size() <= 64
+        && data.questTitle is string && data.questTitle.size() >= 1 && data.questTitle.size() <= 120
+        && data.questType in ['daily', 'cycle']
+        && data.periodKey is string && data.periodKey.size() >= 1 && data.periodKey.size() <= 64
+        && data.memberId is number
+        && data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 120
+        && data.memberCode is string && data.memberCode.size() <= 40
+        && (!data.keys().hasAny(['photoDataUrl']) || (data.photoDataUrl is string && data.photoDataUrl.size() <= 350000))
+        && (!data.keys().hasAny(['note']) || (data.note is string && data.note.size() <= 200))
+        && data.status in ['pending', 'approved', 'rejected']
+        && data.submittedAt is string && data.submittedAt.size() <= 80
+        && (!data.keys().hasAny(['submittedAtIso']) || (data.submittedAtIso is string && data.submittedAtIso.size() <= 64))
+        && (!data.keys().hasAny(['reviewedBy']) || (data.reviewedBy is string && data.reviewedBy.size() <= 120))
+        && (!data.keys().hasAny(['reviewedAt']) || (data.reviewedAt is string && data.reviewedAt.size() <= 80))
+        && (!data.keys().hasAny(['reviewedAtIso']) || (data.reviewedAtIso is string && data.reviewedAtIso.size() <= 64))
+        && (!data.keys().hasAny(['reviewNote']) || (data.reviewNote is string && data.reviewNote.size() <= 200))
+        && data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidGoldTaelResetLog(data) {
       return data.keys().hasAll([
           'workspaceId', 'id', 'cycleMonthKey', 'cycleMonthLabel',
@@ -434,7 +544,7 @@ service cloud.firestore {
         ])
         && isValidWorkspaceId(data)
         && data.id is number
-        && data.type in ['member_pin_reset', 'stock_delete_request', 'pos_delete_request']
+        && data.type in ['member_pin_reset', 'stock_delete_request', 'pos_delete_request', 'quest_submission_review']
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
         && data.message is string && data.message.size() >= 1 && data.message.size() <= 400
         && (!data.keys().hasAny(['memberId']) || data.memberId is number)
@@ -751,6 +861,58 @@ service cloud.firestore {
           'isFulfilled', 'fulfilledBy', 'fulfilledAt', 'fulfilledAtIso'
         ]);
       allow delete: if isValidId(redemptionId) && existing().workspaceId == 'wangdynasty';
+    }
+
+    match /gold_tael_quest_claims/{claimId} {
+      allow get: if isValidId(claimId) && existing().workspaceId == 'wangdynasty';
+      allow list: if existing().workspaceId == 'wangdynasty';
+      allow create: if isValidId(claimId)
+        && isValidGoldTaelQuestClaim(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(claimId)
+        && isValidGoldTaelQuestClaim(incoming())
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().id == existing().id
+        && incoming().memberId == existing().memberId
+        && incoming().questId == existing().questId
+        && incoming().claimPeriodKey == existing().claimPeriodKey
+        && incoming().rewardTaels == existing().rewardTaels
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'isFulfilled', 'fulfilledBy', 'fulfilledAt', 'fulfilledAtIso'
+        ]);
+      allow delete: if isValidId(claimId) && existing().workspaceId == 'wangdynasty';
+    }
+
+    match /gold_tael_quest_submissions/{submissionId} {
+      allow get: if isValidId(submissionId) && existing().workspaceId == 'wangdynasty';
+      allow list: if existing().workspaceId == 'wangdynasty';
+      allow create: if isValidId(submissionId)
+        && isValidGoldTaelQuestSubmission(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(submissionId)
+        && isValidGoldTaelQuestSubmission(incoming())
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().id == existing().id
+        && incoming().memberId == existing().memberId
+        && incoming().questId == existing().questId
+        && incoming().periodKey == existing().periodKey
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'reviewedBy', 'reviewedAt', 'reviewedAtIso', 'reviewNote', 'updatedAt'
+          ]) ||
+          (
+            incoming().status == 'pending'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'photoDataUrl', 'note', 'status', 'submittedAt', 'submittedAtIso',
+              'reviewedBy', 'reviewedAt', 'reviewedAtIso', 'reviewNote', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(submissionId) && existing().workspaceId == 'wangdynasty';
     }
 
     match /gold_tael_reset_logs/{logId} {

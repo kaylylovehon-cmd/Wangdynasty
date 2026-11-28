@@ -88,7 +88,9 @@ import {
 } from './utils/payroll';
 import {
   buildMemberPosAccumulations,
+  evaluateMemberQuestProgress,
   getOrderDateKeyAndMs,
+  getQuestPeriodKey,
   isDateKeyInPeriod,
   matchOrderToMember,
 } from './utils/goldTaels';
@@ -108,6 +110,9 @@ import type {
   AttendanceLog,
   BagLog,
   GoldTaelConfig,
+  GoldTaelQuestClaim,
+  GoldTaelQuestItem,
+  GoldTaelQuestSubmission,
   GoldTaelRedemption,
   GoldTaelResetLog,
   GoldTaelRewardItem,
@@ -255,6 +260,8 @@ function createDefaultState(): AppState {
     questConfigs: getDefaultQuestConfigs(),
     goldTaelConfig: getDefaultGoldTaelConfig(),
     goldTaelRedemptions: [],
+    goldTaelQuestClaims: [],
+    goldTaelQuestSubmissions: [],
     goldTaelResetLogs: [],
     pnlDatePreset: local.pnlDatePreset || 'all',
   };
@@ -264,6 +271,7 @@ export default function App() {
   const [appState, setAppState] = useState<AppState>(() => createDefaultState());
   const [currentView, setCurrentView] = useState<AppViewName>('home');
   const [memberPortalSessionId, setMemberPortalSessionId] = useState<number | null>(null);
+  const [questSubmissionsFocusNonce, setQuestSubmissionsFocusNonce] = useState(0);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   // Auth modals state
@@ -338,6 +346,8 @@ export default function App() {
   const bagLogDocIdsRef = useRef<Map<number, string>>(new Map());
   const weeklyShareDocIdsRef = useRef<Map<number, string>>(new Map());
   const goldTaelRedemptionDocIdsRef = useRef<Map<number, string>>(new Map());
+  const goldTaelQuestClaimDocIdsRef = useRef<Map<number, string>>(new Map());
+  const goldTaelQuestSubmissionDocIdsRef = useRef<Map<number, string>>(new Map());
   const adminNotificationDocIdsRef = useRef<Map<number, string>>(new Map());
 
   const activeScreenRef = useRef<{
@@ -1390,6 +1400,82 @@ export default function App() {
       )
     );
 
+    // 19. Gold Tael Quest Claims (Daily 00:00 reset & Cycle quests)
+    unsubscribers.push(
+      onSnapshot(
+        query(
+          collection(db, 'gold_tael_quest_claims'),
+          where('workspaceId', '==', WORKSPACE_ID)
+        ),
+        (snap) => {
+          const idMap = new Map<number, string>();
+          const claims: GoldTaelQuestClaim[] = snap.docs
+            .map((d) => {
+              const raw = d.data() as GoldTaelQuestClaim & {
+                createdAt?: { toDate?: () => Date };
+              };
+              idMap.set(Number(raw.id), d.id);
+              const derivedIso =
+                raw.claimedAtIso ||
+                (raw.createdAt && typeof raw.createdAt.toDate === 'function'
+                  ? raw.createdAt.toDate().toISOString()
+                  : '');
+              return {
+                ...raw,
+                claimedAtIso: derivedIso,
+              };
+            })
+            .sort((a, b) => Number(b.id) - Number(a.id));
+          goldTaelQuestClaimDocIdsRef.current = idMap;
+          setAppState((prev) => ({ ...prev, goldTaelQuestClaims: claims }));
+        },
+        (error) =>
+          handleFirestoreError(
+            error,
+            OperationType.LIST,
+            'gold_tael_quest_claims'
+          )
+      )
+    );
+
+    // 20. Gold Tael Quest Photo Submissions & Admin Approval Queue
+    unsubscribers.push(
+      onSnapshot(
+        query(
+          collection(db, 'gold_tael_quest_submissions'),
+          where('workspaceId', '==', WORKSPACE_ID)
+        ),
+        (snap) => {
+          const idMap = new Map<number, string>();
+          const subs: GoldTaelQuestSubmission[] = snap.docs
+            .map((d) => {
+              const raw = d.data() as GoldTaelQuestSubmission & {
+                createdAt?: { toDate?: () => Date };
+              };
+              idMap.set(Number(raw.id), d.id);
+              const derivedIso =
+                raw.submittedAtIso ||
+                (raw.createdAt && typeof raw.createdAt.toDate === 'function'
+                  ? raw.createdAt.toDate().toISOString()
+                  : '');
+              return {
+                ...raw,
+                submittedAtIso: derivedIso,
+              };
+            })
+            .sort((a, b) => Number(b.id) - Number(a.id));
+          goldTaelQuestSubmissionDocIdsRef.current = idMap;
+          setAppState((prev) => ({ ...prev, goldTaelQuestSubmissions: subs }));
+        },
+        (error) =>
+          handleFirestoreError(
+            error,
+            OperationType.LIST,
+            'gold_tael_quest_submissions'
+          )
+      )
+    );
+
     return () => {
       cancelled = true;
       ordersHydratedRef.current = false;
@@ -1844,6 +1930,7 @@ export default function App() {
           members: [params.member],
           shopOrders: appState.shopOrders,
           redemptions: appState.goldTaelRedemptions,
+          questClaims: appState.goldTaelQuestClaims,
           goldTaelConfig: freshConfig,
           startDate: '',
           endDate: '',
@@ -1930,6 +2017,371 @@ export default function App() {
         );
       }
       return false;
+    }
+  };
+
+  const handleClaimGoldTaelQuestAction = async (params: {
+    member: Member;
+    quest: GoldTaelQuestItem;
+    note?: string;
+    claimedBy: string;
+    enforceAdminOnly: boolean;
+  }): Promise<boolean> => {
+    if (params.enforceAdminOnly && !isFullAdmin) {
+      showToast('เฉพาะ Admin เท่านั้นที่ทำรายการรับรางวัลเควสให้ลูกค้าได้', 'error');
+      return false;
+    }
+    const id = createUniqueIntId();
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const todayDateKey = toLocalDateStr(now);
+    const claimedAtStr = now.toLocaleString('th-TH', {
+      dateStyle: 'short',
+      timeStyle: 'short',
+    });
+
+    try {
+      const result = await runTransaction(db, async (tx) => {
+        const wsRef = doc(db, 'workspaces', WORKSPACE_ID);
+        const wsSnap = await tx.get(wsRef);
+        const freshConfig = sanitizeGoldTaelConfig(
+          wsSnap.exists() ? wsSnap.data().goldTaelConfig : appState.goldTaelConfig
+        );
+        const freshQuest = (freshConfig.quests || []).find(
+          (q) => q.id === params.quest.id
+        );
+        if (!freshQuest || !freshQuest.enabled) {
+          throw new Error('ไม่พบเควสนี้ หรือเควสถูกปิดการใช้งานแล้ว');
+        }
+
+        const rows = buildMemberPosAccumulations({
+          members: [params.member],
+          shopOrders: appState.shopOrders,
+          redemptions: appState.goldTaelRedemptions,
+          questClaims: appState.goldTaelQuestClaims,
+          goldTaelConfig: freshConfig,
+          startDate: '',
+          endDate: '',
+          storeId: 'all',
+          nowDateKey: todayDateKey,
+        });
+        const memberRow = rows[0];
+        if (!memberRow) {
+          throw new Error('ไม่พบข้อมูลสมาชิก Member');
+        }
+        const progress = evaluateMemberQuestProgress({
+          quest: freshQuest,
+          memberRow,
+          goldTaelConfig: freshConfig,
+          questClaims: appState.goldTaelQuestClaims,
+          questSubmissions: appState.goldTaelQuestSubmissions,
+          nowDateKey: todayDateKey,
+        });
+        if (!progress.isSpendMet) {
+          throw new Error('ยอดสะสมยังไม่ถึงเป้าของเควสนี้');
+        }
+        if (progress.allowPhotoUpload && !progress.hasValidPhoto) {
+          throw new Error('กรุณาอัปโหลดรูปหลักฐานของเควสนี้ก่อนกดรับของรางวัล');
+        }
+        if (progress.requireAdminApproval && !progress.isSubmissionApproved) {
+          if (progress.isSubmissionPending) {
+            throw new Error('รายการนี้อยู่ระหว่างรอแอดมินตรวจสอบและยืนยันก่อนรับของรางวัล');
+          }
+          if (progress.isSubmissionRejected) {
+            throw new Error('หลักฐานเควสไม่ผ่านการตรวจสอบ กรุณาอัปโหลดรูปส่งตรวจใหม่');
+          }
+          throw new Error('เควสนี้ต้องส่งตรวจและรอแอดมินยืนยันก่อนกดรับของรางวัล');
+        }
+        if (progress.isClaimed) {
+          throw new Error('รับของรางวัลเควสนี้ในรอบนี้ไปแล้ว');
+        }
+
+        const cleanQuestId = String(freshQuest.id)
+          .replace(/[^a-zA-Z0-9_\-]/g, '_')
+          .slice(0, 48);
+        const cleanPeriodKey = String(progress.periodKey)
+          .replace(/[^a-zA-Z0-9_\-]/g, '_')
+          .slice(0, 48);
+        const claimDocId = `qc_${Number(params.member.id)}_${cleanQuestId}_${cleanPeriodKey}`.slice(
+          0,
+          128
+        );
+        const claimRef = doc(db, 'gold_tael_quest_claims', claimDocId);
+        const existingSnap = await tx.get(claimRef);
+        if (existingSnap.exists()) {
+          throw new Error('รับของรางวัลเควสนี้ในรอบนี้ไปแล้ว');
+        }
+
+        const rewardTaels = Math.max(0, Math.round(Number(freshQuest.rewardTaels || 0)));
+        const actorName = String(
+          params.claimedBy || params.member.name || 'Member'
+        ).slice(0, 120);
+
+        tx.set(claimRef, {
+          workspaceId: WORKSPACE_ID,
+          id,
+          questId: String(freshQuest.id).slice(0, 64),
+          questTitle: String(freshQuest.title).slice(0, 120),
+          questType: freshQuest.questType === 'daily' ? 'daily' : 'cycle',
+          targetSpendBaht: Math.max(0, Math.round(Number(freshQuest.targetSpendBaht || 0))),
+          rewardName: String(freshQuest.rewardName).slice(0, 120),
+          rewardTaels,
+          rewardImageUrl: String(freshQuest.rewardImageUrl || '').slice(0, 500),
+          claimPeriodKey: String(progress.periodKey).slice(0, 64),
+          memberId: Number(params.member.id),
+          memberName: String(params.member.name || '').slice(0, 120),
+          memberCode: String(params.member.code || '').slice(0, 40),
+          claimedBy: actorName,
+          claimedAt: claimedAtStr.slice(0, 80),
+          claimedAtIso: nowIso,
+          note: String(params.note || '').slice(0, 200),
+          isFulfilled: false,
+          actorUid: getStaffActorId(actorName),
+          createdAt: serverTimestamp(),
+        });
+
+        return {
+          questTitle: freshQuest.title,
+          rewardName: freshQuest.rewardName,
+          rewardTaels,
+        };
+      });
+
+      showToast(
+        result.rewardTaels > 0
+          ? `รับของรางวัลเควส "${result.questTitle}" (${result.rewardName} +${result.rewardTaels} ตำลึง) เรียบร้อยแล้ว`
+          : `รับของรางวัลเควส "${result.questTitle}" (${result.rewardName}) เรียบร้อยแล้ว`,
+        'success'
+      );
+      return true;
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        (error.message.includes('ยังไม่ถึงเป้า') ||
+          error.message.includes('รับของรางวัลเควสนี้') ||
+          error.message.includes('ไม่พบเควสนี้') ||
+          error.message.includes('ไม่พบข้อมูลสมาชิก') ||
+          error.message.includes('อัปโหลดรูป') ||
+          error.message.includes('รอแอดมิน') ||
+          error.message.includes('ส่งตรวจ'))
+      ) {
+        showToast(error.message, 'error');
+      } else {
+        handleFirestoreError(
+          error,
+          OperationType.CREATE,
+          'gold_tael_quest_claims'
+        );
+      }
+      return false;
+    }
+  };
+
+  const handleSubmitGoldTaelQuestProof = async (params: {
+    member: Member;
+    quest: GoldTaelQuestItem;
+    photoDataUrl?: string;
+    note?: string;
+  }): Promise<boolean> => {
+    const freshConfig = sanitizeGoldTaelConfig(appState.goldTaelConfig);
+    const freshQuest = (freshConfig.quests || []).find(
+      (q) => q.id === params.quest.id && q.enabled
+    );
+    if (!freshQuest) {
+      showToast('ไม่พบเควสนี้หรือเควสถูกปิดใช้งานแล้ว', 'error');
+      return false;
+    }
+    const cleanPhoto = String(params.photoDataUrl || '');
+    if (freshQuest.allowPhotoUpload && !cleanPhoto) {
+      showToast('กรุณาเลือกรูปภาพหลักฐานก่อนกดส่ง', 'error');
+      return false;
+    }
+    if (cleanPhoto.length > 350000) {
+      showToast('ไฟล์รูปภาพมีขนาดใหญ่เกินไป กรุณาเลือกรูปอื่น', 'error');
+      return false;
+    }
+
+    const now = new Date();
+    const todayDateKey = toLocalDateStr(now);
+    const periodKey = getQuestPeriodKey(freshQuest.questType, freshConfig, todayDateKey);
+    const cleanQuestId = String(freshQuest.id)
+      .replace(/[^a-zA-Z0-9_\-]/g, '_')
+      .slice(0, 48);
+    const cleanPeriodKey = String(periodKey)
+      .replace(/[^a-zA-Z0-9_\-]/g, '_')
+      .slice(0, 48);
+    const subDocId = `qs_${Number(params.member.id)}_${cleanQuestId}_${cleanPeriodKey}`.slice(
+      0,
+      128
+    );
+    const subRef = doc(db, 'gold_tael_quest_submissions', subDocId);
+    const nowIso = now.toISOString();
+    const submittedAtStr = now
+      .toLocaleString('th-TH', {
+        dateStyle: 'short',
+        timeStyle: 'short',
+      })
+      .slice(0, 80);
+
+    try {
+      const existingSnap = await getDoc(subRef);
+      let submissionIntId = createUniqueIntId();
+      if (existingSnap.exists()) {
+        const existingData = existingSnap.data() as GoldTaelQuestSubmission;
+        submissionIntId = Number(existingData.id || submissionIntId);
+        await updateDoc(subRef, {
+          photoDataUrl: cleanPhoto,
+          note: String(params.note || '').slice(0, 200),
+          status: 'pending',
+          submittedAt: submittedAtStr,
+          submittedAtIso: nowIso,
+          reviewedBy: '',
+          reviewedAt: '',
+          reviewedAtIso: '',
+          reviewNote: '',
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        const actorName = String(params.member.name || 'Member').slice(0, 120);
+        await setDoc(subRef, {
+          workspaceId: WORKSPACE_ID,
+          id: submissionIntId,
+          questId: String(freshQuest.id).slice(0, 64),
+          questTitle: String(freshQuest.title).slice(0, 120),
+          questType: freshQuest.questType === 'daily' ? 'daily' : 'cycle',
+          periodKey: String(periodKey).slice(0, 64),
+          memberId: Number(params.member.id),
+          memberName: String(params.member.name || '').slice(0, 120),
+          memberCode: String(params.member.code || '').slice(0, 40),
+          photoDataUrl: cleanPhoto,
+          note: String(params.note || '').slice(0, 200),
+          status: 'pending',
+          submittedAt: submittedAtStr,
+          submittedAtIso: nowIso,
+          reviewedBy: '',
+          reviewedAt: '',
+          reviewedAtIso: '',
+          reviewNote: '',
+          actorUid: getStaffActorId(actorName),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      if (freshQuest.requireAdminApproval) {
+        const hasOpenNotif = appState.adminNotifications.some(
+          (n) =>
+            !n.isResolved &&
+            n.type === 'quest_submission_review' &&
+            Number(n.targetId) === Number(submissionIntId)
+        );
+        if (!hasOpenNotif) {
+          await createAdminNotification({
+            type: 'quest_submission_review',
+            title: 'ลูกค้าส่งหลักฐานเควสขอให้ Admin ยืนยัน',
+            message: `${params.member.name} (${params.member.code}) ส่งหลักฐานเควส "${freshQuest.title}" (${freshQuest.questType === 'daily' ? 'รายวัน' : 'ประจำรอบ'}) รอตรวจสอบ`,
+            memberId: params.member.id,
+            memberName: params.member.name,
+            memberCode: params.member.code,
+            targetId: submissionIntId,
+            requestedBy: params.member.name,
+          });
+        }
+        showToast(
+          'ส่งหลักฐานเควสให้ Admin ตรวจสอบแล้ว เมื่อยืนยันแล้วจะกดรับของรางวัลได้',
+          'success'
+        );
+      } else {
+        showToast('อัปโหลดรูปหลักฐานเควสเรียบร้อยแล้ว สามารถกดรับของรางวัลได้เลย', 'success');
+      }
+      return true;
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.CREATE,
+        `gold_tael_quest_submissions/${subDocId}`
+      );
+      return false;
+    }
+  };
+
+  const handleReviewGoldTaelQuestSubmission = async (params: {
+    submissionId: number;
+    decision: 'approved' | 'rejected';
+    reviewNote?: string;
+  }): Promise<boolean> => {
+    if (!isFullAdmin) {
+      showToast('เฉพาะ Admin เท่านั้นที่ตรวจสอบและยืนยันเควสลูกค้าได้', 'error');
+      return false;
+    }
+    const target = appState.goldTaelQuestSubmissions.find(
+      (s) => Number(s.id) === Number(params.submissionId)
+    );
+    const docId =
+      goldTaelQuestSubmissionDocIdsRef.current.get(params.submissionId) ||
+      String(params.submissionId);
+    const adminName = String(appState.currentUser?.name || 'Admin').slice(0, 120);
+    const now = new Date();
+    const reviewedAtStr = now
+      .toLocaleString('th-TH', {
+        dateStyle: 'short',
+        timeStyle: 'short',
+      })
+      .slice(0, 80);
+    const nowIso = now.toISOString();
+
+    try {
+      await updateDoc(doc(db, 'gold_tael_quest_submissions', docId), {
+        status: params.decision,
+        reviewedBy: adminName,
+        reviewedAt: reviewedAtStr,
+        reviewedAtIso: nowIso,
+        reviewNote: String(params.reviewNote || '').slice(0, 200),
+        updatedAt: serverTimestamp(),
+      });
+      await resolveAdminNotificationsByFilter(
+        (n) =>
+          n.type === 'quest_submission_review' &&
+          Number(n.targetId) === Number(params.submissionId)
+      );
+      showToast(
+        params.decision === 'approved'
+          ? `ยืนยันเควส "${target?.questTitle || ''}" ของคุณ ${target?.memberName || ''} แล้ว (ลูกค้ากดรับรางวัลได้ทันที)`
+          : `ส่งกลับหลักฐานเควส "${target?.questTitle || ''}" ของคุณ ${target?.memberName || ''} ให้ลูกค้าส่งใหม่แล้ว`,
+        params.decision === 'approved' ? 'success' : 'info'
+      );
+      return true;
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.UPDATE,
+        `gold_tael_quest_submissions/${docId}`
+      );
+      return false;
+    }
+  };
+
+  const handleDeleteGoldTaelQuestSubmission = async (
+    submissionId: number
+  ): Promise<void> => {
+    if (!isFullAdmin) return;
+    const docId =
+      goldTaelQuestSubmissionDocIdsRef.current.get(submissionId) ||
+      String(submissionId);
+    try {
+      await deleteDoc(doc(db, 'gold_tael_quest_submissions', docId));
+      await resolveAdminNotificationsByFilter(
+        (n) =>
+          n.type === 'quest_submission_review' &&
+          Number(n.targetId) === Number(submissionId)
+      );
+      showToast('ลบรายการส่งหลักฐานเควสเรียบร้อยแล้ว', 'info');
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.DELETE,
+        `gold_tael_quest_submissions/${docId}`
+      );
     }
   };
 
@@ -3038,6 +3490,14 @@ export default function App() {
 
   const pendingStockDeleteLogs = appState.stockLogs.filter((l) => l.pendingDelete);
   const pendingPosDeleteOrders = appState.shopOrders.filter((o) => o.pendingDelete);
+  const approvalQuestIdSet = new Set(
+    (appState.goldTaelConfig.quests || [])
+      .filter((q) => Boolean(q.requireAdminApproval))
+      .map((q) => String(q.id))
+  );
+  const pendingQuestSubmissions = appState.goldTaelQuestSubmissions.filter(
+    (s) => s.status === 'pending' && approvalQuestIdSet.has(String(s.questId))
+  );
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -3054,6 +3514,7 @@ export default function App() {
         adminNotifications={appState.adminNotifications}
         pendingStockDeleteLogs={pendingStockDeleteLogs}
         pendingPosDeleteOrders={pendingPosDeleteOrders}
+        pendingQuestSubmissions={pendingQuestSubmissions}
         onSwitchRole={handleSwitchActiveRole}
         onLogout={handleLogout}
         onResolveNotification={(notifId) =>
@@ -3068,6 +3529,14 @@ export default function App() {
           handleUpdateMemberPin(memberId, newPin, notifId, false)
         }
         onGoToMemberView={() => handleNavigate('member')}
+        onOpenQuestSubmissionsFromBell={() => {
+          setAppState((prev) => ({
+            ...prev,
+            activeWangdynastyTab: 'reward_redemptions',
+          }));
+          setQuestSubmissionsFocusNonce((n) => n + 1);
+          handleNavigate('wangdynasty');
+        }}
         onOpenStockDeleteFromBell={(logId) => setAdminDeleteStockId(logId)}
         onApprovePosDeleteFromBell={(orderId) =>
           void handleConfirmDeleteKitchenOrder(orderId)
@@ -3125,6 +3594,8 @@ export default function App() {
             shopOrders={appState.shopOrders}
             goldTaelConfig={appState.goldTaelConfig}
             goldTaelRedemptions={appState.goldTaelRedemptions}
+            goldTaelQuestClaims={appState.goldTaelQuestClaims}
+            goldTaelQuestSubmissions={appState.goldTaelQuestSubmissions}
             loggedInMemberId={memberPortalSessionId}
             onLoginMember={(memberId) => setMemberPortalSessionId(memberId)}
             onLogoutMember={() => setMemberPortalSessionId(null)}
@@ -3174,6 +3645,23 @@ export default function App() {
                 enforceAdminOnly: false,
               })
             }
+            onMemberSubmitQuestProof={({ member, quest, photoDataUrl, note }) =>
+              handleSubmitGoldTaelQuestProof({
+                member,
+                quest,
+                photoDataUrl,
+                note,
+              })
+            }
+            onMemberClaimQuest={({ member, quest, note }) =>
+              handleClaimGoldTaelQuestAction({
+                member,
+                quest,
+                note,
+                claimedBy: member.name,
+                enforceAdminOnly: false,
+              })
+            }
           />
         )}
 
@@ -3190,10 +3678,15 @@ export default function App() {
             lsInventoryBalances={appState.lsInventoryBalances}
             goldTaelConfig={appState.goldTaelConfig}
             goldTaelRedemptions={appState.goldTaelRedemptions}
+            goldTaelQuestClaims={appState.goldTaelQuestClaims}
+            goldTaelQuestSubmissions={appState.goldTaelQuestSubmissions}
             goldTaelResetLogs={appState.goldTaelResetLogs}
             members={appState.members}
             shopOrders={appState.shopOrders}
             isFullAdmin={isFullAdmin}
+            questSubmissionsFocusNonce={questSubmissionsFocusNonce}
+            onReviewGoldTaelQuestSubmission={handleReviewGoldTaelQuestSubmission}
+            onDeleteGoldTaelQuestSubmission={handleDeleteGoldTaelQuestSubmission}
             onSwitchTab={(tab: WangdynastyTab) =>
               setAppState((prev) => ({ ...prev, activeWangdynastyTab: tab }))
             }
@@ -3242,8 +3735,12 @@ export default function App() {
                   goldTaelConfig: sanitized,
                   updatedAt: serverTimestamp(),
                 });
+                const limitNote = sanitized.dailySpendLimitBaht
+                  ? ` · ลิมิต ${sanitized.dailySpendLimitBaht.toLocaleString('th-TH')} ฿/วัน`
+                  : ' · ไม่จำกัดลิมิต/วัน';
+                const questCount = (sanitized.quests || []).length;
                 showToast(
-                  `บันทึกการตั้งค่าสะสมตำลึงทอง (${sanitized.bahtPerTael.toLocaleString('th-TH')} ฿ = 1 ตำลึง · ${sanitized.rewards.length} ของรางวัล) แล้ว`,
+                  `บันทึกการตั้งค่าสะสมตำลึงทอง (${sanitized.bahtPerTael.toLocaleString('th-TH')} ฿ = 1 ตำลึง · ตัวคูณ ×${sanitized.taelMultiplier ?? 1}${limitNote} · ${sanitized.rewards.length} รางวัล · ${questCount} เควส) แล้ว`,
                   'success'
                 );
                 return true;
@@ -3420,6 +3917,68 @@ export default function App() {
                   error,
                   OperationType.DELETE,
                   `gold_tael_redemptions/${docId}`
+                );
+              }
+            }}
+            onToggleQuestClaimFulfilled={async (claimId, nextFulfilled) => {
+              if (!isFullAdmin) {
+                showToast(
+                  'เฉพาะ Admin เท่านั้นที่อัปเดตสถานะการรับของรางวัลเควสได้',
+                  'error'
+                );
+                return;
+              }
+              const target = appState.goldTaelQuestClaims.find(
+                (c) => Number(c.id) === Number(claimId)
+              );
+              const docId =
+                goldTaelQuestClaimDocIdsRef.current.get(claimId) ||
+                String(claimId);
+              const staffName = String(
+                appState.currentUser?.name || 'Admin'
+              ).slice(0, 120);
+              const now = new Date();
+              const nowDisplay = now
+                .toLocaleString('th-TH', {
+                  dateStyle: 'short',
+                  timeStyle: 'short',
+                })
+                .slice(0, 80);
+              const nowIso = now.toISOString();
+              try {
+                await updateDoc(doc(db, 'gold_tael_quest_claims', docId), {
+                  isFulfilled: nextFulfilled,
+                  fulfilledBy: nextFulfilled ? staffName : '',
+                  fulfilledAt: nextFulfilled ? nowDisplay : '',
+                  fulfilledAtIso: nextFulfilled ? nowIso : '',
+                });
+                showToast(
+                  nextFulfilled
+                    ? `ติ๊ก "ลูกค้าได้รับของรางวัลเควสแล้ว" สำหรับ ${target?.questTitle || 'เควส'} (${target?.memberName || ''}) แล้ว`
+                    : `เปลี่ยนสถานะของรางวัลเควส "${target?.questTitle || ''}" เป็น "ยังไม่ได้รับ" แล้ว`,
+                  nextFulfilled ? 'success' : 'info'
+                );
+              } catch (error) {
+                handleFirestoreError(
+                  error,
+                  OperationType.UPDATE,
+                  `gold_tael_quest_claims/${docId}`
+                );
+              }
+            }}
+            onDeleteGoldTaelQuestClaim={async (claimId) => {
+              if (!isFullAdmin) return;
+              const docId =
+                goldTaelQuestClaimDocIdsRef.current.get(claimId) ||
+                String(claimId);
+              try {
+                await deleteDoc(doc(db, 'gold_tael_quest_claims', docId));
+                showToast('ลบประวัติการรับของรางวัลเควสเรียบร้อยแล้ว', 'info');
+              } catch (error) {
+                handleFirestoreError(
+                  error,
+                  OperationType.DELETE,
+                  `gold_tael_quest_claims/${docId}`
                 );
               }
             }}
@@ -3900,6 +4459,7 @@ export default function App() {
             menuPriceOverrides={appState.menuPriceOverrides}
             members={appState.members}
             questConfigs={appState.questConfigs}
+            goldTaelConfig={appState.goldTaelConfig}
             customerNameInput={
               appState.activeShopStore
                 ? shopCustomerNames[appState.activeShopStore] || ''

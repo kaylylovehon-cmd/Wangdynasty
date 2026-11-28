@@ -31,6 +31,23 @@ export interface StoreQuestConfig {
   updatedAtIso?: string;
 }
 
+export type GoldTaelQuestType = 'daily' | 'cycle';
+
+export interface GoldTaelQuestItem {
+  id: string;
+  title: string;
+  description?: string;
+  questType: GoldTaelQuestType;
+  targetSpendBaht: number;
+  rewardName: string;
+  rewardTaels?: number;
+  rewardImageUrl?: string;
+  allowPhotoUpload?: boolean;
+  requireAdminApproval?: boolean;
+  enabled: boolean;
+  updatedAtIso?: string;
+}
+
 export interface GoldTaelRewardItem {
   id: string;
   name: string;
@@ -44,7 +61,11 @@ export interface GoldTaelRewardItem {
 
 export interface GoldTaelConfig {
   bahtPerTael: number;
+  taelMultiplier?: number;
+  tierMultipliers?: Partial<Record<MemberTierId, number>>;
+  dailySpendLimitBaht?: number | null;
   rewards: GoldTaelRewardItem[];
+  quests?: GoldTaelQuestItem[];
   posterUrls?: string[];
   activeCycleStartIso?: string;
   lastResetMonthKey?: string;
@@ -52,6 +73,28 @@ export interface GoldTaelConfig {
   lastResetAtIso?: string;
   updatedBy?: string;
   updatedAtIso?: string;
+}
+
+export type GoldTaelQuestSubmissionStatus = 'pending' | 'approved' | 'rejected';
+
+export interface GoldTaelQuestSubmission {
+  id: number;
+  questId: string;
+  questTitle: string;
+  questType: GoldTaelQuestType;
+  periodKey: string;
+  memberId: number;
+  memberName: string;
+  memberCode: string;
+  photoDataUrl?: string;
+  note?: string;
+  status: GoldTaelQuestSubmissionStatus;
+  submittedAt: string;
+  submittedAtIso?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  reviewedAtIso?: string;
+  reviewNote?: string;
 }
 
 export interface GoldTaelResetLog {
@@ -69,7 +112,8 @@ export interface GoldTaelResetLog {
 export type AdminNotificationType =
   | 'member_pin_reset'
   | 'stock_delete_request'
-  | 'pos_delete_request';
+  | 'pos_delete_request'
+  | 'quest_submission_review';
 
 export interface AdminNotification {
   id: number;
@@ -101,6 +145,29 @@ export interface GoldTaelRedemption {
   redeemedBy: string;
   redeemedAt: string;
   redeemedAtIso?: string;
+  note?: string;
+  isFulfilled?: boolean;
+  fulfilledBy?: string;
+  fulfilledAt?: string;
+  fulfilledAtIso?: string;
+}
+
+export interface GoldTaelQuestClaim {
+  id: number;
+  questId: string;
+  questTitle: string;
+  questType: GoldTaelQuestType;
+  targetSpendBaht: number;
+  rewardName: string;
+  rewardTaels: number;
+  rewardImageUrl?: string;
+  claimPeriodKey: string;
+  memberId: number;
+  memberName: string;
+  memberCode: string;
+  claimedBy: string;
+  claimedAt: string;
+  claimedAtIso?: string;
   note?: string;
   isFulfilled?: boolean;
   fulfilledBy?: string;
@@ -485,6 +552,8 @@ export interface AppState {
   questConfigs: StoreQuestConfig[];
   goldTaelConfig: GoldTaelConfig;
   goldTaelRedemptions: GoldTaelRedemption[];
+  goldTaelQuestClaims: GoldTaelQuestClaim[];
+  goldTaelQuestSubmissions: GoldTaelQuestSubmission[];
   goldTaelResetLogs: GoldTaelResetLog[];
   stockHistoryFilter: StockHistoryFilter;
   lsInventoryBalances: Record<string, number>;

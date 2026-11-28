@@ -1,7 +1,9 @@
 import type {
   GoldTaelConfig,
+  GoldTaelQuestItem,
   GoldTaelRewardItem,
   MemberTierDef,
+  MemberTierId,
   MenuItem,
   QuestDateScope,
   RolePaymentRule,
@@ -854,10 +856,39 @@ export function isValidFourDigitPin(rawPin: unknown): boolean {
   return /^\d{4}$/.test(String(rawPin || '').trim());
 }
 
+const VALID_MEMBER_TIER_IDS: MemberTierId[] = [
+  'VVIP',
+  'SILVER',
+  'GOLD',
+  'RED',
+  'BLACK',
+];
+
+export function sanitizeTierMultipliers(
+  raw: unknown
+): Partial<Record<MemberTierId, number>> {
+  const out: Partial<Record<MemberTierId, number>> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  const obj = raw as Record<string, unknown>;
+  VALID_MEMBER_TIER_IDS.forEach((tier) => {
+    const val = obj[tier];
+    if (val === undefined || val === null || String(val).trim() === '') return;
+    const num = Number(val);
+    if (Number.isFinite(num) && num >= 0.1 && num <= 1000) {
+      out[tier] = Math.round(num * 100) / 100;
+    }
+  });
+  return out;
+}
+
 export function getDefaultGoldTaelConfig(): GoldTaelConfig {
   return {
     bahtPerTael: 1000,
+    taelMultiplier: 1,
+    tierMultipliers: {},
+    dailySpendLimitBaht: null,
     rewards: getDefaultGoldTaelRewards(),
+    quests: [],
     posterUrls: [],
     activeCycleStartIso: '',
     lastResetMonthKey: '',
@@ -865,6 +896,53 @@ export function getDefaultGoldTaelConfig(): GoldTaelConfig {
     lastResetAtIso: '',
     updatedBy: '',
     updatedAtIso: '',
+  };
+}
+
+export function sanitizeGoldTaelQuest(
+  raw: Partial<GoldTaelQuestItem>,
+  fallbackIdx = 0
+): GoldTaelQuestItem {
+  const cleanId =
+    String(raw.id || `quest_${Date.now()}_${fallbackIdx}`)
+      .trim()
+      .replace(/[^a-zA-Z0-9_\-]/g, '_')
+      .slice(0, 64) || `quest_${fallbackIdx}`;
+  const cleanTitle =
+    String(raw.title || '').trim().slice(0, 120) || 'เควสสะสมตำลึงทอง';
+  const allowPhotoUpload = Boolean(raw.allowPhotoUpload);
+  const requireAdminApproval = Boolean(raw.requireAdminApproval);
+  const targetNum = Number(raw.targetSpendBaht);
+  const safeTargetSpendBaht = allowPhotoUpload
+    ? Number.isFinite(targetNum) && targetNum >= 0
+      ? Math.min(100000000, Math.round(targetNum))
+      : 0
+    : Number.isFinite(targetNum) && targetNum >= 1
+      ? Math.min(100000000, Math.round(targetNum))
+      : 1000;
+  const cleanRewardName =
+    String(raw.rewardName || '').trim().slice(0, 120) || 'ของรางวัลพิเศษจากเควส';
+  const taelsNum = Number(raw.rewardTaels);
+  const safeRewardTaels =
+    Number.isFinite(taelsNum) && taelsNum >= 0
+      ? Math.min(100000, Math.round(taelsNum))
+      : 0;
+  const rawImg = String(raw.rewardImageUrl || '').trim().slice(0, 500);
+  const safeRewardImageUrl = rawImg && isSafeHttpUrl(rawImg) ? rawImg : '';
+
+  return {
+    id: cleanId,
+    title: cleanTitle,
+    description: String(raw.description || '').trim().slice(0, 200),
+    questType: raw.questType === 'daily' ? 'daily' : 'cycle',
+    targetSpendBaht: safeTargetSpendBaht,
+    rewardName: cleanRewardName,
+    rewardTaels: safeRewardTaels,
+    rewardImageUrl: safeRewardImageUrl,
+    allowPhotoUpload,
+    requireAdminApproval,
+    enabled: typeof raw.enabled === 'boolean' ? raw.enabled : true,
+    updatedAtIso: String(raw.updatedAtIso || '').slice(0, 64),
   };
 }
 
@@ -920,15 +998,41 @@ export function sanitizeGoldTaelConfig(
     Number.isFinite(rateNum) && rateNum >= 1
       ? Math.min(100000000, Math.round(rateNum))
       : fallback.bahtPerTael;
+  const multNum = Number(raw.taelMultiplier);
+  const safeMultiplier =
+    Number.isFinite(multNum) && multNum >= 0.1
+      ? Math.min(1000, Math.round(multNum * 100) / 100)
+      : 1;
+  let safeDailyLimit: number | null = null;
+  if (
+    raw.dailySpendLimitBaht !== undefined &&
+    raw.dailySpendLimitBaht !== null &&
+    String(raw.dailySpendLimitBaht) !== ''
+  ) {
+    const limitNum = Number(raw.dailySpendLimitBaht);
+    if (Number.isFinite(limitNum) && limitNum > 0) {
+      safeDailyLimit = Math.min(100000000, Math.round(limitNum));
+    }
+  }
   const rewards = Array.isArray(raw.rewards)
     ? raw.rewards
         .slice(0, 50)
         .map((r, idx) => sanitizeGoldTaelReward(r || {}, idx))
     : fallback.rewards;
+  const quests = Array.isArray(raw.quests)
+    ? raw.quests
+        .slice(0, 30)
+        .map((q, idx) => sanitizeGoldTaelQuest(q || {}, idx))
+    : [];
   const posterUrls = sanitizePosterUrls(raw.posterUrls);
+  const tierMultipliers = sanitizeTierMultipliers(raw.tierMultipliers);
   return {
     bahtPerTael: safeBahtPerTael,
+    taelMultiplier: safeMultiplier,
+    tierMultipliers,
+    dailySpendLimitBaht: safeDailyLimit,
     rewards,
+    quests,
     posterUrls,
     activeCycleStartIso: String(raw.activeCycleStartIso || '').trim().slice(0, 64),
     lastResetMonthKey: String(raw.lastResetMonthKey || '').trim().slice(0, 20),

@@ -12,7 +12,7 @@
         "weeklyShareRules": { "type": "array", "description": "Editable weekly profit-sharing split rules and recipient lists per store" },
         "rolePaymentRules": { "type": "array", "description": "Configurable salary payment rules (min/max salary, min hours, base rate, hourly rate, calc mode) per job role" },
         "questConfigs": { "type": "array", "description": "Per-store POS quest visibility toggle, target revenue amount, and date range configuration" },
-        "goldTaelConfig": { "type": "object", "description": "Gold Tael accumulation conversion rate (bahtPerTael), rewards catalog (with stockQty & imageUrl), posterUrls, and monthly reset cycle metadata" },
+        "goldTaelConfig": { "type": "object", "description": "Gold Tael accumulation conversion rate (bahtPerTael), default multiplier (taelMultiplier), per-tier card multipliers (tierMultipliers), daily member spend limit (dailySpendLimitBaht), rewards catalog (with stockQty & imageUrl), quests catalog (daily 00:00 reset & cycle quests with allowPhotoUpload and requireAdminApproval options), posterUrls, and monthly reset cycle metadata" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["workspaceId", "roles", "lsInventoryBalances", "updatedAt"]
@@ -437,6 +437,98 @@
         "createdAt"
       ]
     },
+    "GoldTaelQuestClaim": {
+      "title": "GoldTaelQuestClaim",
+      "description": "Record of a Member claiming a completed Gold Tael quest reward (daily or cycle quest).",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 64 },
+        "id": { "type": "number" },
+        "questId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "questTitle": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "questType": { "type": "string", "enum": ["daily", "cycle"] },
+        "targetSpendBaht": { "type": "number" },
+        "rewardName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "rewardTaels": { "type": "number" },
+        "rewardImageUrl": { "type": "string", "maxLength": 500 },
+        "claimPeriodKey": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "memberId": { "type": "number" },
+        "memberName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "memberCode": { "type": "string", "maxLength": 40 },
+        "claimedBy": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "claimedAt": { "type": "string", "maxLength": 80 },
+        "claimedAtIso": { "type": "string", "maxLength": 64 },
+        "note": { "type": "string", "maxLength": 200 },
+        "isFulfilled": { "type": "boolean" },
+        "fulfilledBy": { "type": "string", "maxLength": 120 },
+        "fulfilledAt": { "type": "string", "maxLength": 80 },
+        "fulfilledAtIso": { "type": "string", "maxLength": 64 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "workspaceId",
+        "id",
+        "questId",
+        "questTitle",
+        "questType",
+        "targetSpendBaht",
+        "rewardName",
+        "rewardTaels",
+        "claimPeriodKey",
+        "memberId",
+        "memberName",
+        "memberCode",
+        "claimedBy",
+        "claimedAt",
+        "actorUid",
+        "createdAt"
+      ]
+    },
+    "GoldTaelQuestSubmission": {
+      "title": "GoldTaelQuestSubmission",
+      "description": "Member photo/proof submission for Gold Tael quests (e.g. promotional photos) awaiting Admin confirmation before claiming rewards.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 64 },
+        "id": { "type": "number" },
+        "questId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "questTitle": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "questType": { "type": "string", "enum": ["daily", "cycle"] },
+        "periodKey": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "memberId": { "type": "number" },
+        "memberName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "memberCode": { "type": "string", "maxLength": 40 },
+        "photoDataUrl": { "type": "string", "maxLength": 350000 },
+        "note": { "type": "string", "maxLength": 200 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "submittedAt": { "type": "string", "maxLength": 80 },
+        "submittedAtIso": { "type": "string", "maxLength": 64 },
+        "reviewedBy": { "type": "string", "maxLength": 120 },
+        "reviewedAt": { "type": "string", "maxLength": 80 },
+        "reviewedAtIso": { "type": "string", "maxLength": 64 },
+        "reviewNote": { "type": "string", "maxLength": 200 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "workspaceId",
+        "id",
+        "questId",
+        "questTitle",
+        "questType",
+        "periodKey",
+        "memberId",
+        "memberName",
+        "memberCode",
+        "status",
+        "submittedAt",
+        "actorUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "GoldTaelResetLog": {
       "title": "GoldTaelResetLog",
       "description": "Audit log of monthly Gold Tael reset confirmations approved by Admin.",
@@ -476,7 +568,7 @@
       "properties": {
         "workspaceId": { "type": "string", "maxLength": 64 },
         "id": { "type": "number" },
-        "type": { "type": "string", "enum": ["member_pin_reset", "stock_delete_request", "pos_delete_request"] },
+        "type": { "type": "string", "enum": ["member_pin_reset", "stock_delete_request", "pos_delete_request", "quest_submission_review"] },
         "title": { "type": "string", "minLength": 1, "maxLength": 160 },
         "message": { "type": "string", "minLength": 1, "maxLength": 400 },
         "memberId": { "type": "number" },
@@ -573,6 +665,14 @@
     "/gold_tael_redemptions/{redemptionId}": {
       "schema": { "$ref": "#/entities/GoldTaelRedemption" },
       "description": "Member Gold Tael reward redemption history records."
+    },
+    "/gold_tael_quest_claims/{claimId}": {
+      "schema": { "$ref": "#/entities/GoldTaelQuestClaim" },
+      "description": "Member Gold Tael quest completion and reward claim records (including daily 00:00 quests)."
+    },
+    "/gold_tael_quest_submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/GoldTaelQuestSubmission" },
+      "description": "Member photo/proof submissions for Gold Tael quests requiring photo upload and/or Admin approval."
     },
     "/gold_tael_reset_logs/{logId}": {
       "schema": { "$ref": "#/entities/GoldTaelResetLog" },

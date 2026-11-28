@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bell,
+  Camera,
   Check,
   CheckCheck,
   KeyRound,
@@ -15,6 +16,7 @@ import { getStoreObj } from '../data/catalogs';
 import type {
   AdminNotification,
   AppViewName,
+  GoldTaelQuestSubmission,
   OpenShopSession,
   ShopOrder,
   StockLog,
@@ -33,12 +35,14 @@ interface NavbarProps {
   adminNotifications: AdminNotification[];
   pendingStockDeleteLogs: StockLog[];
   pendingPosDeleteOrders: ShopOrder[];
+  pendingQuestSubmissions: GoldTaelQuestSubmission[];
   onSwitchRole: (newRole: string) => void;
   onLogout: () => void;
   onResolveNotification: (notifId: number) => void;
   onResolveAllNotifications: () => void;
   onQuickResetMemberPinFromBell: (memberId: number, newPin: string, notifId?: number) => Promise<boolean>;
   onGoToMemberView: () => void;
+  onOpenQuestSubmissionsFromBell: () => void;
   onOpenStockDeleteFromBell: (logId: number) => void;
   onApprovePosDeleteFromBell: (orderId: number) => void;
   onCancelPosDeleteFromBell: (orderId: number) => void;
@@ -57,12 +61,14 @@ export const Navbar: React.FC<NavbarProps> = ({
   adminNotifications,
   pendingStockDeleteLogs,
   pendingPosDeleteOrders,
+  pendingQuestSubmissions,
   onSwitchRole,
   onLogout,
   onResolveNotification,
   onResolveAllNotifications,
   onQuickResetMemberPinFromBell,
   onGoToMemberView,
+  onOpenQuestSubmissionsFromBell,
   onOpenStockDeleteFromBell,
   onApprovePosDeleteFromBell,
   onCancelPosDeleteFromBell,
@@ -92,9 +98,10 @@ export const Navbar: React.FC<NavbarProps> = ({
     ([, info]) => info && info.storeId
   );
 
-  // Deduplicate live pending Stock & POS items against unresolved notifications so count stays exact
+  // Deduplicate live pending Stock, POS & Quest submission items against unresolved notifications so count stays exact
   const pendingStockIds = new Set(pendingStockDeleteLogs.map((l) => Number(l.id)));
   const pendingPosIds = new Set(pendingPosDeleteOrders.map((o) => Number(o.id)));
+  const pendingSubmissionIds = new Set(pendingQuestSubmissions.map((s) => Number(s.id)));
 
   const unresolvedPinAlerts = (adminNotifications || []).filter(
     (n) => !n.isResolved && n.type === 'member_pin_reset'
@@ -108,6 +115,13 @@ export const Navbar: React.FC<NavbarProps> = ({
     if (n.type === 'pos_delete_request' && n.targetId && pendingPosIds.has(Number(n.targetId))) {
       return false;
     }
+    if (
+      n.type === 'quest_submission_review' &&
+      n.targetId &&
+      pendingSubmissionIds.has(Number(n.targetId))
+    ) {
+      return false;
+    }
     return true;
   });
 
@@ -115,6 +129,7 @@ export const Navbar: React.FC<NavbarProps> = ({
     unresolvedPinAlerts.length +
     pendingStockDeleteLogs.length +
     pendingPosDeleteOrders.length +
+    pendingQuestSubmissions.length +
     extraUnresolvedNotifs.length;
 
   const isPublicMemberPortal =
@@ -538,6 +553,63 @@ export const Navbar: React.FC<NavbarProps> = ({
                                   className="px-2.5 py-1 rounded-lg bg-white hover:bg-stone-100 border border-stone-300 text-stone-700 text-[11px] font-bold cursor-pointer"
                                 >
                                   ยกเลิกคำขอ
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+
+                          {/* 3.5 Pending Quest Proof Submissions Requiring Admin Approval */}
+                          {pendingQuestSubmissions.map((sub) => (
+                            <div
+                              key={`quest_sub_${sub.id}`}
+                              className="p-3.5 bg-amber-50/75 space-y-2"
+                            >
+                              <div className="flex items-start gap-2.5">
+                                {sub.photoDataUrl ? (
+                                  <img
+                                    src={sub.photoDataUrl}
+                                    alt={sub.questTitle}
+                                    className="w-10 h-10 rounded-xl object-cover border border-amber-300 shrink-0"
+                                  />
+                                ) : (
+                                  <span className="w-8 h-8 rounded-xl bg-amber-100 border border-amber-300 text-amber-800 flex items-center justify-center shrink-0">
+                                    <Camera className="w-4 h-4" />
+                                  </span>
+                                )}
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-[11px] font-extrabold text-amber-900">
+                                      ลูกค้าส่งหลักฐานเควส (รออนุมัติ)
+                                    </span>
+                                    <span className="text-[10px] text-stone-400 whitespace-nowrap">
+                                      {sub.submittedAt}
+                                    </span>
+                                  </div>
+                                  <p className="text-xs font-extrabold text-red-950 mt-0.5 truncate">
+                                    {sub.memberName}{' '}
+                                    {sub.memberCode ? (
+                                      <span className="text-stone-500 font-normal">
+                                        ({sub.memberCode})
+                                      </span>
+                                    ) : null}
+                                  </p>
+                                  <p className="text-[11px] text-stone-600 truncate">
+                                    {sub.questTitle} (
+                                    {sub.questType === 'daily' ? 'รายวัน 00:00' : 'ประจำรอบ'})
+                                  </p>
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5 pl-10">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setBellOpen(false);
+                                    onOpenQuestSubmissionsFromBell();
+                                  }}
+                                  className="px-3 py-1 rounded-lg bg-red-800 hover:bg-red-900 text-amber-100 text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Camera className="w-3 h-3" />
+                                  <span>ไปตรวจรูป &amp; ยืนยันเควส</span>
                                 </button>
                               </div>
                             </div>

@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDownUp,
   Award,
   Calendar,
+  Camera,
   CheckCircle2,
   Clock,
   Coins,
@@ -18,10 +20,12 @@ import {
   Search,
   ShieldCheck,
   Store,
+  Target,
   Trash2,
   Trophy,
   User,
   X,
+  XCircle,
 } from 'lucide-react';
 import {
   MEMBER_TIERS,
@@ -30,24 +34,35 @@ import {
   getMemberDaysRemaining,
   isSafeHttpUrl,
   sanitizeGoldTaelConfig,
+  sanitizeGoldTaelQuest,
   sanitizeGoldTaelReward,
 } from '../data/catalogs';
 import type {
   GoldTaelConfig,
+  GoldTaelQuestClaim,
+  GoldTaelQuestItem,
+  GoldTaelQuestSubmission,
+  GoldTaelQuestType,
   GoldTaelRedemption,
   GoldTaelResetLog,
   GoldTaelRewardItem,
   Member,
+  MemberTierId,
   ShopOrder,
 } from '../types';
 import {
   type CustomerAccumulationPeriodPreset,
   type MemberAccumulationRow,
   buildMemberPosAccumulations,
+  calculateEarnedTaels,
+  getCountdownToMidnightText,
   getOrderDateKeyAndMs,
   isDateKeyInPeriod,
   matchOrderToMember,
   resolveAccumulationPeriodBounds,
+  resolveMemberTaelMultiplier,
+  sanitizeDailySpendLimitBaht,
+  sanitizeGoldTaelMultiplier,
 } from '../utils/goldTaels';
 import { formatThaiDateFromDateKey, getSunSatWeekBounds, toLocalDateStr } from '../utils/payroll';
 
@@ -55,6 +70,8 @@ interface GoldTaelsTabProps {
   isSupremeAdmin: boolean;
   goldTaelConfig: GoldTaelConfig;
   goldTaelRedemptions: GoldTaelRedemption[];
+  goldTaelQuestClaims: GoldTaelQuestClaim[];
+  goldTaelQuestSubmissions: GoldTaelQuestSubmission[];
   goldTaelResetLogs: GoldTaelResetLog[];
   members: Member[];
   shopOrders: ShopOrder[];
@@ -72,12 +89,32 @@ interface GoldTaelsTabProps {
     note?: string;
   }) => Promise<boolean>;
   onDeleteGoldTaelRedemption: (redemptionId: number) => Promise<void>;
+  onReviewGoldTaelQuestSubmission: (payload: {
+    submissionId: number;
+    decision: 'approved' | 'rejected';
+    reviewNote?: string;
+  }) => Promise<boolean>;
+  onDeleteGoldTaelQuestSubmission: (submissionId: number) => Promise<void>;
+}
+
+function buildTierMultiplierInputsMap(
+  tierMultipliers?: Partial<Record<MemberTierId, number>>
+): Record<MemberTierId, string> {
+  return {
+    VVIP: tierMultipliers?.VVIP !== undefined ? String(tierMultipliers.VVIP) : '',
+    SILVER: tierMultipliers?.SILVER !== undefined ? String(tierMultipliers.SILVER) : '',
+    GOLD: tierMultipliers?.GOLD !== undefined ? String(tierMultipliers.GOLD) : '',
+    RED: tierMultipliers?.RED !== undefined ? String(tierMultipliers.RED) : '',
+    BLACK: tierMultipliers?.BLACK !== undefined ? String(tierMultipliers.BLACK) : '',
+  };
 }
 
 export const GoldTaelsTabContent: React.FC<GoldTaelsTabProps> = ({
   isSupremeAdmin,
   goldTaelConfig,
   goldTaelRedemptions,
+  goldTaelQuestClaims,
+  goldTaelQuestSubmissions,
   goldTaelResetLogs,
   members,
   shopOrders,
@@ -85,6 +122,8 @@ export const GoldTaelsTabContent: React.FC<GoldTaelsTabProps> = ({
   onConfirmMonthlyGoldTaelReset,
   onRedeemGoldTaelReward,
   onDeleteGoldTaelRedemption,
+  onReviewGoldTaelQuestSubmission,
+  onDeleteGoldTaelQuestSubmission,
 }) => {
   const sanitizedSaved = useMemo(
     () => sanitizeGoldTaelConfig(goldTaelConfig),
@@ -92,8 +131,35 @@ export const GoldTaelsTabContent: React.FC<GoldTaelsTabProps> = ({
   );
 
   const [draftConfig, setDraftConfig] = useState<GoldTaelConfig>(sanitizedSaved);
+  const [multiplierInput, setMultiplierInput] = useState<string>(() =>
+    String(sanitizeGoldTaelMultiplier(sanitizedSaved.taelMultiplier))
+  );
+  const [tierMultiplierInputs, setTierMultiplierInputs] = useState<
+    Record<MemberTierId, string>
+  >(() => buildTierMultiplierInputsMap(sanitizedSaved.tierMultipliers));
+  const [dailyLimitInput, setDailyLimitInput] = useState<string>(() => {
+    const lim = sanitizeDailySpendLimitBaht(sanitizedSaved.dailySpendLimitBaht);
+    return lim ? String(lim) : '';
+  });
   const [configDirty, setConfigDirty] = useState(false);
   const [isSavingConfig, setIsSavingConfig] = useState(false);
+
+  // Live date key & countdown to 00:00 midnight reset
+  const [nowDateKey, setNowDateKey] = useState<string>(() =>
+    toLocalDateStr(new Date())
+  );
+  const [midnightCountdown, setMidnightCountdown] = useState<string>(() =>
+    getCountdownToMidnightText(new Date())
+  );
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const now = new Date();
+      setNowDateKey(toLocalDateStr(now));
+      setMidnightCountdown(getCountdownToMidnightText(now));
+    }, 30000);
+    return () => clearInterval(timer);
+  }, []);
 
   // New reward form state
   const [newRewardName, setNewRewardName] = useState('');
@@ -102,6 +168,25 @@ export const GoldTaelsTabContent: React.FC<GoldTaelsTabProps> = ({
   const [newRewardImageUrl, setNewRewardImageUrl] = useState('');
   const [newRewardDesc, setNewRewardDesc] = useState('');
   const [rewardFormError, setRewardFormError] = useState('');
+
+  // New quest form state
+  const [newQuestTitle, setNewQuestTitle] = useState('');
+  const [newQuestType, setNewQuestType] = useState<GoldTaelQuestType>('daily');
+  const [newQuestTargetBaht, setNewQuestTargetBaht] = useState('3000');
+  const [newQuestRewardName, setNewQuestRewardName] = useState('');
+  const [newQuestRewardTaels, setNewQuestRewardTaels] = useState('0');
+  const [newQuestRewardImageUrl, setNewQuestRewardImageUrl] = useState('');
+  const [newQuestDesc, setNewQuestDesc] = useState('');
+  const [newQuestAllowPhotoUpload, setNewQuestAllowPhotoUpload] = useState(false);
+  const [newQuestRequireAdminApproval, setNewQuestRequireAdminApproval] = useState(false);
+  const [questFormError, setQuestFormError] = useState('');
+
+  // Quest proof review state inside Tab 6
+  const [busySubId, setBusySubId] = useState<number | null>(null);
+  const [rejectSubTarget, setRejectSubTarget] =
+    useState<GoldTaelQuestSubmission | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+  const [zoomPhotoUrl, setZoomPhotoUrl] = useState<string | null>(null);
 
   // Monthly reset confirmation modal state
   const [resetModalOpen, setResetModalOpen] = useState(false);
@@ -127,11 +212,28 @@ export const GoldTaelsTabContent: React.FC<GoldTaelsTabProps> = ({
   useEffect(() => {
     if (!configDirty) {
       setDraftConfig(sanitizedSaved);
+      setMultiplierInput(String(sanitizeGoldTaelMultiplier(sanitizedSaved.taelMultiplier)));
+      setTierMultiplierInputs(buildTierMultiplierInputsMap(sanitizedSaved.tierMultipliers));
+      const lim = sanitizeDailySpendLimitBaht(sanitizedSaved.dailySpendLimitBaht);
+      setDailyLimitInput(lim ? String(lim) : '');
     }
   }, [sanitizedSaved, configDirty]);
 
   const activeConfigForPreview = configDirty ? draftConfig : sanitizedSaved;
   const activeRate = Math.max(1, Number(sanitizedSaved.bahtPerTael || 1000));
+  const activeMultiplier = sanitizeGoldTaelMultiplier(sanitizedSaved.taelMultiplier);
+  const draftMultiplier = sanitizeGoldTaelMultiplier(draftConfig.taelMultiplier);
+  const previewMultiplier = sanitizeGoldTaelMultiplier(activeConfigForPreview.taelMultiplier);
+  const activeDailyLimit = sanitizeDailySpendLimitBaht(sanitizedSaved.dailySpendLimitBaht);
+  const draftDailyLimit = sanitizeDailySpendLimitBaht(draftConfig.dailySpendLimitBaht);
+  const savedQuests = useMemo(
+    () => sanitizedSaved.quests || [],
+    [sanitizedSaved.quests]
+  );
+  const draftQuests = useMemo(
+    () => draftConfig.quests || [],
+    [draftConfig.quests]
+  );
   const enabledRewards = useMemo(
     () => sanitizedSaved.rewards.filter((r) => r.enabled),
     [sanitizedSaved.rewards]
@@ -154,12 +256,14 @@ export const GoldTaelsTabContent: React.FC<GoldTaelsTabProps> = ({
         members,
         shopOrders,
         redemptions: goldTaelRedemptions,
+        questClaims: goldTaelQuestClaims,
         goldTaelConfig: sanitizedSaved,
         startDate: '',
         endDate: '',
         storeId: 'all',
+        nowDateKey,
       }),
-    [members, shopOrders, goldTaelRedemptions, sanitizedSaved]
+    [members, shopOrders, goldTaelRedemptions, goldTaelQuestClaims, sanitizedSaved, nowDateKey]
   );
 
   const filteredMemberRows = useMemo(() => {
@@ -285,6 +389,100 @@ export const GoldTaelsTabContent: React.FC<GoldTaelsTabProps> = ({
     setConfigDirty(true);
   };
 
+  const handleAddQuest = () => {
+    if (!isSupremeAdmin) return;
+    const cleanTitle = newQuestTitle.trim();
+    const cleanRewardName = newQuestRewardName.trim();
+    const rawTarget = newQuestTargetBaht.trim() === '' ? 0 : Number(newQuestTargetBaht);
+    const targetNum = Math.round(rawTarget);
+    const bonusTaelsNum = Math.round(Number(newQuestRewardTaels || 0));
+    const trimmedImg = newQuestRewardImageUrl.trim();
+    if (!cleanTitle) {
+      setQuestFormError('กรุณาระบุชื่อเควส');
+      return;
+    }
+    if (
+      !Number.isFinite(targetNum) ||
+      (newQuestAllowPhotoUpload ? targetNum < 0 : targetNum < 1)
+    ) {
+      setQuestFormError(
+        newQuestAllowPhotoUpload
+          ? 'เป้ายอดซื้อ (บาท) ต้องเป็น 0 ขึ้นไป (ใส่ 0 ได้เมื่อใช้โหมดส่งรูปอย่างเดียว)'
+          : 'เป้ายอดซื้อ (บาท) ต้องตั้งแต่ 1 บาทขึ้นไป'
+      );
+      return;
+    }
+    if (!cleanRewardName) {
+      setQuestFormError('กรุณาระบุชื่อของรางวัลที่จะได้รับเมื่อทำเควสสำเร็จ');
+      return;
+    }
+    if (!Number.isFinite(bonusTaelsNum) || bonusTaelsNum < 0) {
+      setQuestFormError('โบนัสตำลึงทองต้องเป็นตัวเลขตั้งแต่ 0 ขึ้นไป');
+      return;
+    }
+    if (trimmedImg && !isSafeHttpUrl(trimmedImg)) {
+      setQuestFormError('ลิงก์รูปของรางวัลเควสต้องขึ้นต้นด้วย https:// หรือ http://');
+      return;
+    }
+    if ((draftConfig.quests || []).length >= 30) {
+      setQuestFormError('สร้างเควสสะสมตำลึงทองได้สูงสุด 30 เควส');
+      return;
+    }
+    const quest = sanitizeGoldTaelQuest({
+      id: `quest_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+      title: cleanTitle,
+      description: newQuestDesc.trim(),
+      questType: newQuestType,
+      targetSpendBaht: targetNum,
+      rewardName: cleanRewardName,
+      rewardTaels: bonusTaelsNum,
+      rewardImageUrl: trimmedImg,
+      allowPhotoUpload: newQuestAllowPhotoUpload,
+      requireAdminApproval: newQuestRequireAdminApproval,
+      enabled: true,
+      updatedAtIso: new Date().toISOString(),
+    });
+    setDraftConfig((prev) => ({
+      ...prev,
+      quests: [...(prev.quests || []), quest],
+    }));
+    setConfigDirty(true);
+    setNewQuestTitle('');
+    setNewQuestTargetBaht('3000');
+    setNewQuestRewardName('');
+    setNewQuestRewardTaels('0');
+    setNewQuestRewardImageUrl('');
+    setNewQuestDesc('');
+    setNewQuestAllowPhotoUpload(false);
+    setNewQuestRequireAdminApproval(false);
+    setQuestFormError('');
+  };
+
+  const handleUpdateQuest = (
+    questId: string,
+    patch: Partial<GoldTaelQuestItem>
+  ) => {
+    if (!isSupremeAdmin) return;
+    setDraftConfig((prev) => ({
+      ...prev,
+      quests: (prev.quests || []).map((q) =>
+        q.id === questId
+          ? { ...q, ...patch, updatedAtIso: new Date().toISOString() }
+          : q
+      ),
+    }));
+    setConfigDirty(true);
+  };
+
+  const handleDeleteQuest = (questId: string) => {
+    if (!isSupremeAdmin) return;
+    setDraftConfig((prev) => ({
+      ...prev,
+      quests: (prev.quests || []).filter((q) => q.id !== questId),
+    }));
+    setConfigDirty(true);
+  };
+
   const handleAddPosterUrl = () => {
     if (!isSupremeAdmin) return;
     const clean = newPosterUrl.trim().slice(0, 500);
@@ -403,12 +601,15 @@ export const GoldTaelsTabContent: React.FC<GoldTaelsTabProps> = ({
       {/* Top KPI Overview */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="bg-[#fffdf8] rounded-3xl border border-amber-300/80 p-5 shadow-xs">
-          <p className="text-xs font-bold text-stone-500">อัตราแลกตำลึงทองปัจจุบัน</p>
+          <p className="text-xs font-bold text-stone-500">อัตราแลก &amp; ลิมิตซื้อต่อวัน</p>
           <p className="text-2xl font-extrabold text-red-950 mt-1 tabular-nums">
             {activeRate.toLocaleString('th-TH')} ฿ = 1 ตำลึง
           </p>
-          <p className="text-[11px] text-amber-700 font-semibold mt-1">
-            นับจากยอดซื้อ POS (Member) ที่ชำระเงินแล้ว
+          <p className="text-[11px] text-amber-700 font-semibold mt-1 tabular-nums">
+            {activeDailyLimit
+              ? `จำกัดยอดซื้อสะสม ${activeDailyLimit.toLocaleString('th-TH')} ฿/วัน (รี 00:00 น.)`
+              : 'ไม่จำกัดยอดซื้อสะสมต่อวัน'}
+            {activeMultiplier !== 1 ? ` · ×${activeMultiplier}` : ''}
           </p>
         </div>
 
@@ -592,8 +793,19 @@ export const GoldTaelsTabContent: React.FC<GoldTaelsTabProps> = ({
                   type="button"
                   onClick={() => {
                     setDraftConfig(sanitizedSaved);
+                    setMultiplierInput(
+                      String(sanitizeGoldTaelMultiplier(sanitizedSaved.taelMultiplier))
+                    );
+                    setTierMultiplierInputs(
+                      buildTierMultiplierInputsMap(sanitizedSaved.tierMultipliers)
+                    );
+                    const lim = sanitizeDailySpendLimitBaht(
+                      sanitizedSaved.dailySpendLimitBaht
+                    );
+                    setDailyLimitInput(lim ? String(lim) : '');
                     setConfigDirty(false);
                     setRewardFormError('');
+                    setQuestFormError('');
                   }}
                   className="px-3.5 py-2.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-800 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                 >
@@ -694,16 +906,315 @@ export const GoldTaelsTabContent: React.FC<GoldTaelsTabProps> = ({
               </div>
             )}
 
+            <div className="pt-3 border-t border-amber-200/80 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="block text-xs font-bold text-red-950">
+                  ตัวคูณ (×) ยอดสะสมตำลึงทอง
+                </label>
+                <span className="text-[11px] font-extrabold text-amber-700 tabular-nums">
+                  {draftMultiplier === 1 ? 'ปกติ (×1)' : `คูณพิเศษ ×${draftMultiplier}`}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-extrabold text-red-900">×</span>
+                <input
+                  type="number"
+                  min="0.1"
+                  max="1000"
+                  step="0.1"
+                  disabled={!isSupremeAdmin}
+                  value={multiplierInput}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setMultiplierInput(raw);
+                    if (raw.trim() === '') return;
+                    const parsed = Number(raw);
+                    if (Number.isFinite(parsed) && parsed > 0) {
+                      const nextMult = sanitizeGoldTaelMultiplier(parsed);
+                      setDraftConfig((prev) => ({ ...prev, taelMultiplier: nextMult }));
+                      setConfigDirty(true);
+                    }
+                  }}
+                  onBlur={() => {
+                    const parsed = Number(multiplierInput);
+                    const normalized =
+                      multiplierInput.trim() === '' || !Number.isFinite(parsed)
+                        ? sanitizeGoldTaelMultiplier(draftConfig.taelMultiplier)
+                        : sanitizeGoldTaelMultiplier(parsed);
+                    setMultiplierInput(String(normalized));
+                    if (normalized !== draftConfig.taelMultiplier) {
+                      setDraftConfig((prev) => ({ ...prev, taelMultiplier: normalized }));
+                      setConfigDirty(true);
+                    }
+                  }}
+                  className="flex-1 rounded-xl border border-amber-300 bg-white px-3.5 py-2 text-base font-extrabold text-red-950 tabular-nums focus:outline-none focus:border-red-800 disabled:bg-stone-100 disabled:text-stone-500"
+                />
+                <span className="text-xs font-extrabold text-stone-600 whitespace-nowrap">
+                  เท่า
+                </span>
+              </div>
+              {isSupremeAdmin && (
+                <div className="flex flex-wrap gap-1.5">
+                  {[1, 1.5, 2, 3, 5, 10].map((multPreset) => (
+                    <button
+                      key={multPreset}
+                      type="button"
+                      onClick={() => {
+                        setDraftConfig((prev) => ({ ...prev, taelMultiplier: multPreset }));
+                        setMultiplierInput(String(multPreset));
+                        setConfigDirty(true);
+                      }}
+                      className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-extrabold tabular-nums cursor-pointer ${
+                        draftMultiplier === multPreset
+                          ? 'bg-red-800 text-amber-200 border-amber-400'
+                          : 'bg-white text-stone-700 border-amber-200 hover:bg-amber-50'
+                      }`}
+                    >
+                      ×{multPreset}{multPreset === 1 ? ' (ปกติ)' : ''}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="pt-3 border-t border-amber-200/80 space-y-2.5">
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block text-xs font-bold text-red-950">
+                    กำหนดตัวคูณ (×) แยกตามเทียการ์ด Member
+                  </label>
+                  <span className="text-[10px] font-bold text-stone-500">
+                    เว้นว่าง = ใช้ตัวคูณพื้นฐาน (×{draftMultiplier})
+                  </span>
+                </div>
+                <p className="text-[11px] text-stone-500 mt-0.5">
+                  ปรับตัวคูณสะสมตำลึงทองเฉพาะระดับบัตร (VVIP, SILVER, GOLD, RED, BLACK)
+                </p>
+              </div>
+              <div className="space-y-1.5">
+                {MEMBER_TIERS.map((tier) => {
+                  const rawInput = tierMultiplierInputs[tier.id] ?? '';
+                  const effectiveTierMult = resolveMemberTaelMultiplier(
+                    draftConfig,
+                    tier.id
+                  );
+                  const hasOverride =
+                    draftConfig.tierMultipliers?.[tier.id] !== undefined;
+                  const sample3Taels = calculateEarnedTaels(
+                    activeConfigForPreview.bahtPerTael * 3,
+                    activeConfigForPreview.bahtPerTael,
+                    resolveMemberTaelMultiplier(activeConfigForPreview, tier.id)
+                  );
+                  return (
+                    <div
+                      key={tier.id}
+                      className="flex items-center justify-between gap-2 rounded-xl bg-white border border-amber-200/80 px-2.5 py-1.5"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className={`px-2 py-0.5 rounded-md border text-[10px] font-extrabold shrink-0 ${tier.badgeBg}`}
+                        >
+                          {tier.id}
+                        </span>
+                        <span className="text-[11px] text-stone-500 font-semibold truncate tabular-nums">
+                          {hasOverride
+                            ? `เฉพาะเทีย ×${effectiveTierMult}`
+                            : `เริ่มต้น ×${effectiveTierMult}`}
+                          {' · '}
+                          {(activeConfigForPreview.bahtPerTael * 3).toLocaleString('th-TH')} ฿ = {sample3Taels} ตำลึง
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <span className="text-xs font-extrabold text-red-900">×</span>
+                        <input
+                          type="number"
+                          min="0.1"
+                          max="1000"
+                          step="0.1"
+                          disabled={!isSupremeAdmin}
+                          value={rawInput}
+                          placeholder={String(draftMultiplier)}
+                          onChange={(e) => {
+                            const valStr = e.target.value;
+                            setTierMultiplierInputs((prev) => ({
+                              ...prev,
+                              [tier.id]: valStr,
+                            }));
+                            if (valStr.trim() === '') {
+                              setDraftConfig((prev) => {
+                                const nextTiers = { ...(prev.tierMultipliers || {}) };
+                                delete nextTiers[tier.id];
+                                return { ...prev, tierMultipliers: nextTiers };
+                              });
+                              setConfigDirty(true);
+                              return;
+                            }
+                            const parsed = Number(valStr);
+                            if (Number.isFinite(parsed) && parsed > 0) {
+                              const nextMult = sanitizeGoldTaelMultiplier(parsed);
+                              setDraftConfig((prev) => ({
+                                ...prev,
+                                tierMultipliers: {
+                                  ...(prev.tierMultipliers || {}),
+                                  [tier.id]: nextMult,
+                                },
+                              }));
+                              setConfigDirty(true);
+                            }
+                          }}
+                          onBlur={() => {
+                            const valStr = (tierMultiplierInputs[tier.id] ?? '').trim();
+                            if (valStr === '') return;
+                            const parsed = Number(valStr);
+                            const normalized = Number.isFinite(parsed)
+                              ? sanitizeGoldTaelMultiplier(parsed)
+                              : draftMultiplier;
+                            setTierMultiplierInputs((prev) => ({
+                              ...prev,
+                              [tier.id]: String(normalized),
+                            }));
+                            setDraftConfig((prev) => ({
+                              ...prev,
+                              tierMultipliers: {
+                                ...(prev.tierMultipliers || {}),
+                                [tier.id]: normalized,
+                              },
+                            }));
+                            setConfigDirty(true);
+                          }}
+                          className="w-20 rounded-lg border border-amber-300 bg-white px-2 py-1 text-xs font-extrabold text-right text-red-950 tabular-nums focus:outline-none focus:border-red-800 disabled:bg-stone-100 disabled:text-stone-500"
+                        />
+                        {isSupremeAdmin && hasOverride && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTierMultiplierInputs((prev) => ({
+                                ...prev,
+                                [tier.id]: '',
+                              }));
+                              setDraftConfig((prev) => {
+                                const nextTiers = { ...(prev.tierMultipliers || {}) };
+                                delete nextTiers[tier.id];
+                                return { ...prev, tierMultipliers: nextTiers };
+                              });
+                              setConfigDirty(true);
+                            }}
+                            title="ใช้ค่าเริ่มต้น"
+                            className="p-1 rounded-lg text-stone-400 hover:text-red-800 hover:bg-amber-50 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
             <div className="p-3 rounded-xl bg-white border border-amber-200/80 text-[11px] text-stone-600 space-y-1 tabular-nums">
-              <p className="font-bold text-red-950">ตัวอย่างการคำนวณ:</p>
-              <p>
-                ซื้อสะสม {(activeConfigForPreview.bahtPerTael * 3).toLocaleString('th-TH')} ฿ →{' '}
-                <strong className="text-amber-700">3 ตำลึงทอง</strong>
+                <p className="font-bold text-red-950">
+                  ตัวอย่างการคำนวณ (ค่าพื้นฐาน{previewMultiplier !== 1 ? ` ×${previewMultiplier}` : ' ×1'}):
+                </p>
+                <p>
+                  ซื้อสะสม {(activeConfigForPreview.bahtPerTael * 3).toLocaleString('th-TH')} ฿ →{' '}
+                  <strong className="text-amber-700">
+                    {calculateEarnedTaels(
+                      activeConfigForPreview.bahtPerTael * 3,
+                      activeConfigForPreview.bahtPerTael,
+                      previewMultiplier
+                    ).toLocaleString('th-TH')}{' '}
+                    ตำลึงทอง
+                  </strong>
+                  {previewMultiplier !== 1 && (
+                    <span className="text-stone-400"> (ปกติ 3 ตำลึง)</span>
+                  )}
+                </p>
+                <p>
+                  ซื้อสะสม {(activeConfigForPreview.bahtPerTael * 10).toLocaleString('th-TH')} ฿ →{' '}
+                  <strong className="text-amber-700">
+                    {calculateEarnedTaels(
+                      activeConfigForPreview.bahtPerTael * 10,
+                      activeConfigForPreview.bahtPerTael,
+                      previewMultiplier
+                    ).toLocaleString('th-TH')}{' '}
+                    ตำลึงทอง
+                  </strong>
+                  {previewMultiplier !== 1 && (
+                    <span className="text-stone-400"> (ปกติ 10 ตำลึง)</span>
+                  )}
+                </p>
+              </div>
+
+            {/* Daily Purchase Cap Configuration */}
+            <div className="pt-3 border-t border-amber-200/80 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="block text-xs font-bold text-red-950">
+                  จำกัดลิมิตที่ซื้อได้ต่อวัน (บาท/วัน)
+                </label>
+                <span className="text-[11px] font-extrabold text-amber-800 tabular-nums">
+                  {draftDailyLimit
+                    ? `${draftDailyLimit.toLocaleString('th-TH')} ฿/วัน`
+                    : 'ไม่จำกัด'}
+                </span>
+              </div>
+              <p className="text-[11px] text-stone-500">
+                จำกัดยอดซื้อ POS สูงสุดต่อวันที่นำไปคำนวณสะสมตำลึงทองและเควส (รีเซ็ตทุก 00:00 น. · 0 หรือว่าง = ไม่จำกัด)
               </p>
-              <p>
-                ซื้อสะสม {(activeConfigForPreview.bahtPerTael * 10).toLocaleString('th-TH')} ฿ →{' '}
-                <strong className="text-amber-700">10 ตำลึงทอง</strong>
-              </p>
+              <div className="flex items-center gap-2">
+                <input
+                  type="number"
+                  min="0"
+                  max="100000000"
+                  step="500"
+                  disabled={!isSupremeAdmin}
+                  value={dailyLimitInput}
+                  placeholder="เว้นว่าง = ไม่จำกัดยอดต่อวัน"
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setDailyLimitInput(raw);
+                    const lim = sanitizeDailySpendLimitBaht(raw);
+                    setDraftConfig((prev) => ({ ...prev, dailySpendLimitBaht: lim }));
+                    setConfigDirty(true);
+                  }}
+                  className="flex-1 rounded-xl border border-amber-300 bg-white px-3.5 py-2 text-sm font-extrabold text-red-950 tabular-nums focus:outline-none focus:border-red-800 disabled:bg-stone-100 disabled:text-stone-500"
+                />
+                <span className="text-xs font-extrabold text-stone-600 whitespace-nowrap">
+                  บาท/วัน
+                </span>
+              </div>
+              {isSupremeAdmin && (
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    { label: 'ไม่จำกัด', val: null },
+                    { label: '3,000 ฿', val: 3000 },
+                    { label: '5,000 ฿', val: 5000 },
+                    { label: '10,000 ฿', val: 10000 },
+                    { label: '20,000 ฿', val: 20000 },
+                    { label: '50,000 ฿', val: 50000 },
+                  ].map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => {
+                        setDraftConfig((prev) => ({
+                          ...prev,
+                          dailySpendLimitBaht: preset.val,
+                        }));
+                        setDailyLimitInput(preset.val ? String(preset.val) : '');
+                        setConfigDirty(true);
+                      }}
+                      className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-extrabold tabular-nums cursor-pointer ${
+                        draftDailyLimit === preset.val
+                          ? 'bg-red-800 text-amber-200 border-amber-400'
+                          : 'bg-white text-stone-700 border-amber-200 hover:bg-amber-50'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
 
@@ -1062,7 +1573,538 @@ export const GoldTaelsTabContent: React.FC<GoldTaelsTabProps> = ({
             </div>
           )}
         </div>
+
+        {/* Gold Tael Quests Configuration (Cycle & Daily Reset 00:00) */}
+        <div className="rounded-2xl border border-amber-300/70 bg-white p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h4 className="text-sm font-extrabold text-red-950 flex items-center gap-2">
+                <Target className="w-4 h-4 text-red-700" />
+                <span>จัดการเควสสะสมตำลึงทอง &amp; เควสรายวัน (รีทุกๆ 00:00 น.)</span>
+              </h4>
+              <p className="text-[11px] text-stone-500 mt-0.5">
+                สร้างเควสกำหนดเป้ายอดซื้อและของรางวัลได้ทั้งแบบเควสรายวัน (รีทุก 00:00 น. · นับถอยหลัง {midnightCountdown}) และเควสประจำรอบ
+              </p>
+            </div>
+            <div className="flex items-center gap-2 text-xs font-extrabold text-stone-600 tabular-nums">
+              <span className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-900">
+                รายวัน: {draftQuests.filter((q) => q.questType === 'daily').length}
+              </span>
+              <span className="px-2.5 py-1 rounded-lg bg-stone-50 border border-stone-200 text-stone-700">
+                ทั้งหมด {draftQuests.length} / 30 เควส
+              </span>
+            </div>
+          </div>
+
+          {isSupremeAdmin && (
+            <div className="p-4 rounded-2xl bg-amber-50/60 border border-amber-200 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-extrabold text-red-950">สร้างเควสใหม่</p>
+                <div className="inline-flex rounded-xl border border-amber-300 bg-white p-0.5 text-[11px] font-extrabold">
+                  <button
+                    type="button"
+                    onClick={() => setNewQuestType('daily')}
+                    className={`px-3 py-1 rounded-lg cursor-pointer transition-colors ${
+                      newQuestType === 'daily'
+                        ? 'bg-red-800 text-amber-200'
+                        : 'text-stone-600 hover:bg-amber-50'
+                    }`}
+                  >
+                    เควสรายวัน (รี 00:00 น.)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNewQuestType('cycle')}
+                    className={`px-3 py-1 rounded-lg cursor-pointer transition-colors ${
+                      newQuestType === 'cycle'
+                        ? 'bg-red-800 text-amber-200'
+                        : 'text-stone-600 hover:bg-amber-50'
+                    }`}
+                  >
+                    เควสประจำรอบ
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                <input
+                  type="text"
+                  value={newQuestTitle}
+                  onChange={(e) => setNewQuestTitle(e.target.value)}
+                  placeholder="ชื่อเควส เช่น ภารกิจจอมยุทธ์ประจำวัน, สะสมยอดประจำรอบ..."
+                  className="sm:col-span-4 rounded-xl border border-amber-300 bg-white px-3 py-2 text-xs font-bold text-red-950 focus:outline-none focus:border-red-800"
+                />
+                <div className="sm:col-span-2 flex items-center gap-1">
+                  <input
+                    type="number"
+                    min={newQuestAllowPhotoUpload ? '0' : '1'}
+                    max="100000000"
+                    value={newQuestTargetBaht}
+                    onChange={(e) => setNewQuestTargetBaht(e.target.value)}
+                    placeholder={newQuestAllowPhotoUpload ? 'เป้า ฿ (ใส่ 0 ได้)' : 'เป้า (฿)'}
+                    className="w-full rounded-xl border border-amber-300 bg-white px-2.5 py-2 text-xs font-extrabold text-red-950 tabular-nums focus:outline-none focus:border-red-800"
+                  />
+                  <span className="text-[11px] font-bold text-stone-600 shrink-0">
+                    ฿
+                  </span>
+                </div>
+                <input
+                  type="text"
+                  value={newQuestRewardName}
+                  onChange={(e) => setNewQuestRewardName(e.target.value)}
+                  placeholder="ชื่อของรางวัล เช่น เครื่องดื่มฟรี, กล่องสุ่ม..."
+                  className="sm:col-span-3 rounded-xl border border-amber-300 bg-white px-3 py-2 text-xs font-bold text-red-950 focus:outline-none focus:border-red-800"
+                />
+                <div className="sm:col-span-1 flex items-center gap-1">
+                  <input
+                    type="number"
+                    min="0"
+                    max="100000"
+                    value={newQuestRewardTaels}
+                    onChange={(e) => setNewQuestRewardTaels(e.target.value)}
+                    placeholder="โบนัส"
+                    title="โบนัสตำลึงทองเพิ่มเติม (0 = ไม่มี)"
+                    className="w-full rounded-xl border border-amber-300 bg-white px-2 py-2 text-xs font-extrabold text-amber-800 tabular-nums focus:outline-none focus:border-red-800"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={handleAddQuest}
+                  className="sm:col-span-2 py-2 px-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-red-950 text-xs font-extrabold inline-flex items-center justify-center gap-1 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>เพิ่มเควส</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input
+                  type="url"
+                  value={newQuestRewardImageUrl}
+                  onChange={(e) => setNewQuestRewardImageUrl(e.target.value)}
+                  placeholder="ลิงก์รูปของรางวัลเควส (https://...)"
+                  className="w-full rounded-xl border border-amber-200 bg-white px-3 py-1.5 text-xs text-stone-700 focus:outline-none focus:border-red-800"
+                />
+                <input
+                  type="text"
+                  value={newQuestDesc}
+                  onChange={(e) => setNewQuestDesc(e.target.value)}
+                  placeholder="รายละเอียด / เงื่อนไขเควสเพิ่มเติม (หน้า Member จะเห็นเป็น % ความคืบหน้า)"
+                  className="w-full rounded-xl border border-amber-200 bg-white px-3 py-1.5 text-xs text-stone-700 focus:outline-none focus:border-red-800"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-4 pt-1">
+                <label className="inline-flex items-center gap-2 text-xs font-bold text-red-950 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={newQuestAllowPhotoUpload}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setNewQuestAllowPhotoUpload(checked);
+                      if (checked && Number(newQuestTargetBaht || 0) === 3000) {
+                        setNewQuestTargetBaht('0');
+                      } else if (!checked && Number(newQuestTargetBaht || 0) < 1) {
+                        setNewQuestTargetBaht('3000');
+                      }
+                    }}
+                    className="w-4 h-4 rounded border-amber-400 text-red-800 focus:ring-red-800"
+                  />
+                  <Camera className="w-3.5 h-3.5 text-red-700" />
+                  <span>เปิดโหมดอัปโหลดรูป (เช่น เควสถ่ายรูปโปรโมทร้าน)</span>
+                </label>
+
+                <label className="inline-flex items-center gap-2 text-xs font-bold text-red-950 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={newQuestRequireAdminApproval}
+                    onChange={(e) => setNewQuestRequireAdminApproval(e.target.checked)}
+                    className="w-4 h-4 rounded border-amber-400 text-red-800 focus:ring-red-800"
+                  />
+                  <ShieldCheck className="w-3.5 h-3.5 text-amber-700" />
+                  <span>ต้องให้ Admin ยืนยันก่อนลูกค้ากดรับของรางวัล</span>
+                </label>
+              </div>
+
+              {newQuestAllowPhotoUpload && Number(newQuestTargetBaht || 0) === 0 && (
+                <p className="text-[11px] font-bold text-emerald-700">
+                  ✓ เควสนี้ตั้งเป้ายอดซื้อเป็น 0 ฿ (ใช้การส่งรูปหลักฐานเพียงอย่างเดียว ไม่ต้องมียอดซื้อ POS)
+                </p>
+              )}
+
+              {newQuestType === 'daily' &&
+                draftDailyLimit !== null &&
+                Number(newQuestTargetBaht || 0) > draftDailyLimit && (
+                  <p className="text-[11px] font-bold text-amber-800 flex items-center gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                    <span>
+                      หมายเหตุ: เป้ายอดซื้อรายวัน ({Number(newQuestTargetBaht).toLocaleString('th-TH')} ฿) สูงกว่าลิมิตซื้อต่อวัน ({draftDailyLimit.toLocaleString('th-TH')} ฿) — ลูกค้าจะทำเควสนี้ไม่สำเร็จจนกว่าจะปรับลิมิตหรือเป้า
+                    </span>
+                  </p>
+                )}
+
+              {questFormError && (
+                <p className="text-[11px] font-bold text-rose-600">{questFormError}</p>
+              )}
+            </div>
+          )}
+
+          {draftQuests.length === 0 ? (
+            <div className="py-8 text-center text-xs text-stone-400 border border-dashed border-amber-200 rounded-2xl">
+              ยังไม่มีเควสในระบบสะสมตำลึงทอง — สร้างเควสใหม่ด้านบนแล้วกดบันทึกการตั้งค่า
+            </div>
+          ) : (
+            <div className="space-y-2.5 max-h-[520px] overflow-y-auto pr-1">
+              {draftQuests.map((q, idx) => {
+                const validImg = q.rewardImageUrl && isSafeHttpUrl(q.rewardImageUrl);
+                const allowPhoto = Boolean(q.allowPhotoUpload);
+                const requireApproval = Boolean(q.requireAdminApproval);
+                const dailyExceedsLimit =
+                  q.questType === 'daily' &&
+                  draftDailyLimit !== null &&
+                  q.targetSpendBaht > draftDailyLimit;
+
+                return (
+                  <div
+                    key={q.id}
+                    className={`p-3.5 rounded-2xl border space-y-2.5 transition-colors ${
+                      q.enabled
+                        ? q.questType === 'daily'
+                          ? 'bg-amber-50/35 border-amber-300'
+                          : 'bg-white border-amber-200'
+                        : 'bg-stone-50 border-stone-200 opacity-75'
+                    }`}
+                  >
+                    <div className="flex items-start gap-3">
+                      <div className="w-14 h-14 rounded-xl border border-amber-200 bg-amber-50/70 overflow-hidden flex items-center justify-center shrink-0">
+                        {validImg ? (
+                          <img
+                            src={q.rewardImageUrl}
+                            alt={q.rewardName}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <Target className="w-6 h-6 text-red-700/80" />
+                        )}
+                      </div>
+
+                      <div className="flex-1 space-y-2 min-w-0">
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                          <div className="sm:col-span-4 flex items-center gap-2">
+                            <span className="w-6 h-6 rounded-lg bg-red-800 text-amber-200 text-[11px] font-extrabold flex items-center justify-center shrink-0 tabular-nums">
+                              {idx + 1}
+                            </span>
+                            <input
+                              type="text"
+                              disabled={!isSupremeAdmin}
+                              value={q.title}
+                              onChange={(e) =>
+                                handleUpdateQuest(q.id, { title: e.target.value })
+                              }
+                              className="w-full rounded-xl border border-stone-200 bg-white px-2.5 py-1.5 text-xs font-extrabold text-red-950 focus:outline-none focus:border-red-800 disabled:bg-stone-50"
+                            />
+                          </div>
+
+                          <div className="sm:col-span-2 flex items-center gap-1">
+                            <input
+                              type="number"
+                              min={allowPhoto ? '0' : '1'}
+                              max="100000000"
+                              disabled={!isSupremeAdmin}
+                              value={q.targetSpendBaht}
+                              onChange={(e) =>
+                                handleUpdateQuest(q.id, {
+                                  targetSpendBaht: Math.max(
+                                    allowPhoto ? 0 : 1,
+                                    Math.round(Number(e.target.value) || 0)
+                                  ),
+                                })
+                              }
+                              className={`w-full rounded-xl border px-2 py-1.5 text-xs font-extrabold tabular-nums focus:outline-none focus:border-red-800 disabled:bg-stone-50 ${
+                                dailyExceedsLimit
+                                  ? 'border-amber-400 bg-amber-50 text-amber-900'
+                                  : 'border-amber-200 bg-white text-red-950'
+                              }`}
+                            />
+                            <span className="text-[10px] font-bold text-stone-500 shrink-0">
+                              ฿
+                            </span>
+                          </div>
+
+                          <div className="sm:col-span-2">
+                            <input
+                              type="text"
+                              disabled={!isSupremeAdmin}
+                              value={q.rewardName}
+                              onChange={(e) =>
+                                handleUpdateQuest(q.id, { rewardName: e.target.value })
+                              }
+                              placeholder="ของรางวัล"
+                              className="w-full rounded-xl border border-stone-200 bg-white px-2.5 py-1.5 text-xs font-bold text-red-950 focus:outline-none focus:border-red-800 disabled:bg-stone-50"
+                            />
+                          </div>
+
+                          <div className="sm:col-span-1 flex items-center gap-1">
+                            <input
+                              type="number"
+                              min="0"
+                              max="100000"
+                              disabled={!isSupremeAdmin}
+                              value={Number(q.rewardTaels || 0)}
+                              title="โบนัสตำลึงทอง"
+                              onChange={(e) =>
+                                handleUpdateQuest(q.id, {
+                                  rewardTaels: Math.max(
+                                    0,
+                                    Math.round(Number(e.target.value) || 0)
+                                  ),
+                                })
+                              }
+                              className="w-full rounded-xl border border-amber-200 bg-amber-50/50 px-2 py-1.5 text-xs font-extrabold text-amber-900 tabular-nums focus:outline-none focus:border-red-800 disabled:bg-stone-50"
+                            />
+                          </div>
+
+                          <div className="sm:col-span-3 flex items-center justify-end gap-1.5 flex-wrap">
+                            <button
+                              type="button"
+                              disabled={!isSupremeAdmin}
+                              onClick={() =>
+                                handleUpdateQuest(q.id, {
+                                  questType: q.questType === 'daily' ? 'cycle' : 'daily',
+                                })
+                              }
+                              className={`px-2 py-1 rounded-lg text-[10px] font-extrabold border cursor-pointer disabled:opacity-60 whitespace-nowrap ${
+                                q.questType === 'daily'
+                                  ? 'bg-red-800 text-amber-200 border-amber-400/60'
+                                  : 'bg-amber-100 text-amber-900 border-amber-300'
+                              }`}
+                            >
+                              {q.questType === 'daily' ? 'รายวัน 00:00' : 'ประจำรอบ'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={!isSupremeAdmin}
+                              onClick={() =>
+                                handleUpdateQuest(q.id, { enabled: !q.enabled })
+                              }
+                              className={`px-2 py-1 rounded-lg text-[10px] font-extrabold border cursor-pointer disabled:opacity-60 ${
+                                q.enabled
+                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                  : 'bg-stone-100 text-stone-600 border-stone-300'
+                              }`}
+                            >
+                              {q.enabled ? 'เปิดใช้' : 'ปิด'}
+                            </button>
+                            {isSupremeAdmin && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteQuest(q.id)}
+                                title="ลบเควส"
+                                className="p-1.5 rounded-lg text-stone-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <input
+                            type="url"
+                            disabled={!isSupremeAdmin}
+                            value={q.rewardImageUrl || ''}
+                            onChange={(e) =>
+                              handleUpdateQuest(q.id, {
+                                rewardImageUrl: e.target.value,
+                              })
+                            }
+                            placeholder="ลิงก์รูปของรางวัลเควส (https://...)"
+                            className="w-full rounded-xl border border-stone-200 bg-stone-50/60 px-2.5 py-1 text-[11px] text-stone-700 focus:outline-none focus:border-amber-300 disabled:opacity-70"
+                          />
+                          <input
+                            type="text"
+                            disabled={!isSupremeAdmin}
+                            value={q.description || ''}
+                            onChange={(e) =>
+                              handleUpdateQuest(q.id, { description: e.target.value })
+                            }
+                            placeholder="รายละเอียดเควส..."
+                            className="w-full rounded-xl border border-stone-100 bg-stone-50/60 px-2.5 py-1 text-[11px] text-stone-600 focus:outline-none focus:border-amber-300 disabled:opacity-70"
+                          />
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-4 pt-0.5 text-[11px]">
+                          <label className="inline-flex items-center gap-1.5 font-bold text-red-950 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              disabled={!isSupremeAdmin}
+                              checked={allowPhoto}
+                              onChange={(e) => {
+                                const checked = e.target.checked;
+                                handleUpdateQuest(q.id, {
+                                  allowPhotoUpload: checked,
+                                  targetSpendBaht:
+                                    !checked && q.targetSpendBaht < 1 ? 1 : q.targetSpendBaht,
+                                });
+                              }}
+                              className="w-3.5 h-3.5 rounded border-amber-400 text-red-800 focus:ring-red-800"
+                            />
+                            <Camera className="w-3.5 h-3.5 text-red-700" />
+                            <span>เปิดโหมดอัปโหลดรูป</span>
+                          </label>
+
+                          <label className="inline-flex items-center gap-1.5 font-bold text-red-950 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              disabled={!isSupremeAdmin}
+                              checked={requireApproval}
+                              onChange={(e) =>
+                                handleUpdateQuest(q.id, {
+                                  requireAdminApproval: e.target.checked,
+                                })
+                              }
+                              className="w-3.5 h-3.5 rounded border-amber-400 text-red-800 focus:ring-red-800"
+                            />
+                            <ShieldCheck className="w-3.5 h-3.5 text-amber-700" />
+                            <span>ต้องให้ Admin ยืนยันก่อนลูกค้ากดรับของ</span>
+                          </label>
+
+                          {allowPhoto && q.targetSpendBaht === 0 && (
+                            <span className="text-[10px] font-bold text-emerald-700">
+                              (ส่งรูปอย่างเดียว · ไม่บังคับยอดซื้อ)
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </div>
+
+      {/* Pending Quest Photo Proof Admin Approval Queue */}
+      {(() => {
+        const approvalQuestIdSet = new Set(
+          savedQuests
+            .filter((q) => Boolean(q.requireAdminApproval))
+            .map((q) => String(q.id))
+        );
+        const pendingSubs = (goldTaelQuestSubmissions || []).filter(
+          (s) => s.status === 'pending' && approvalQuestIdSet.has(String(s.questId))
+        );
+        if (pendingSubs.length === 0) return null;
+        return (
+          <div className="bg-amber-50/90 rounded-3xl border-2 border-amber-400 p-6 shadow-xs space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-xl bg-red-800 text-amber-300 border border-amber-400/50 flex items-center justify-center shrink-0">
+                  <Camera className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-extrabold text-red-950">
+                    คิวตรวจรูป &amp; ยืนยันเควสลูกค้า ({pendingSubs.length} รายการรออนุมัติ)
+                  </h3>
+                  <p className="text-xs text-stone-600">
+                    คลิกรูปเพื่อดูภาพเต็ม แล้วกด &quot;ยืนยันผ่าน&quot; เพื่อให้ลูกค้าสามารถกดรับของรางวัลเควสได้
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+              {pendingSubs.map((sub) => {
+                const isBusy = busySubId === sub.id;
+                return (
+                  <div
+                    key={sub.id}
+                    className="rounded-2xl bg-white border border-amber-300 p-4 flex items-start gap-3.5 shadow-2xs"
+                  >
+                    {sub.photoDataUrl ? (
+                      <button
+                        type="button"
+                        onClick={() => setZoomPhotoUrl(sub.photoDataUrl || null)}
+                        className="w-20 h-20 rounded-xl overflow-hidden border border-amber-300 bg-stone-100 shrink-0 cursor-pointer hover:opacity-90"
+                        title="คลิกเพื่อดูรูปเต็ม"
+                      >
+                        <img
+                          src={sub.photoDataUrl}
+                          alt={sub.questTitle}
+                          className="w-full h-full object-cover"
+                        />
+                      </button>
+                    ) : (
+                      <div className="w-14 h-14 rounded-xl bg-amber-100 text-amber-800 border border-amber-300 flex items-center justify-center shrink-0">
+                        <ShieldCheck className="w-6 h-6" />
+                      </div>
+                    )}
+                    <div className="flex-1 min-w-0 space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-1">
+                        <p className="text-sm font-extrabold text-red-950 truncate">
+                          {sub.memberName}{' '}
+                          <span className="text-xs font-semibold text-stone-400">
+                            ({sub.memberCode})
+                          </span>
+                        </p>
+                        <span className="text-[10px] text-stone-400 tabular-nums">
+                          {sub.submittedAt}
+                        </span>
+                      </div>
+                      <p className="text-xs font-bold text-red-900">
+                        {sub.questTitle} (
+                        {sub.questType === 'daily' ? 'รายวัน 00:00' : 'ประจำรอบ'})
+                      </p>
+                      {sub.note && (
+                        <p className="text-[11px] text-stone-600 bg-amber-50/60 px-2.5 py-1 rounded-lg border border-amber-100">
+                          หมายเหตุ: {sub.note}
+                        </p>
+                      )}
+                      {isSupremeAdmin && (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={async () => {
+                              setBusySubId(sub.id);
+                              try {
+                                await onReviewGoldTaelQuestSubmission({
+                                  submissionId: sub.id,
+                                  decision: 'approved',
+                                });
+                              } finally {
+                                setBusySubId(null);
+                              }
+                            }}
+                            className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>{isBusy ? 'กำลังบันทึก...' : 'ยืนยันผ่าน'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => {
+                              setRejectSubTarget(sub);
+                              setRejectReason('');
+                            }}
+                            className="px-3 py-1.5 rounded-xl bg-rose-100 hover:bg-rose-200 text-rose-800 border border-rose-300 text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <XCircle className="w-3.5 h-3.5" />
+                            <span>ไม่ผ่าน / ส่งใหม่</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Member Gold Tael Balance & Redemption Table */}
       <div className="bg-[#fffdf8] rounded-3xl border border-amber-300/80 p-6 shadow-xs space-y-4">
@@ -1074,6 +2116,10 @@ export const GoldTaelsTabContent: React.FC<GoldTaelsTabProps> = ({
             </h3>
             <p className="text-xs text-stone-500">
               คำนวณอัตโนมัติจากยอดซื้อ POS (ที่ชำระเงินแล้ว) ของสมาชิกแต่ละคน · อัตรา {activeRate.toLocaleString('th-TH')} ฿ = 1 ตำลึง
+              {activeMultiplier !== 1 ? ` · ตัวคูณพื้นฐาน ×${activeMultiplier}` : ''}
+              {Object.keys(sanitizedSaved.tierMultipliers || {}).length > 0
+                ? ' · มีตัวคูณเฉพาะเทียการ์ด'
+                : ''}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -1153,6 +2199,11 @@ export const GoldTaelsTabContent: React.FC<GoldTaelsTabProps> = ({
                           >
                             {row.member.tier}
                           </span>
+                          {row.effectiveTaelMultiplier !== 1 && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-amber-100 border border-amber-300 text-[10px] font-extrabold text-amber-900 tabular-nums shrink-0">
+                              ×{row.effectiveTaelMultiplier}
+                            </span>
+                          )}
                           <div>
                             <p className="font-extrabold text-red-950">{row.member.name}</p>
                             <p className="text-[11px] text-stone-400 tabular-nums">
@@ -1162,10 +2213,25 @@ export const GoldTaelsTabContent: React.FC<GoldTaelsTabProps> = ({
                         </div>
                       </td>
                       <td className="py-3 px-3 text-right font-bold text-stone-800 tabular-nums">
-                        {row.lifetimePosSpend.toLocaleString('th-TH')} ฿
+                        <p>{row.lifetimePosSpend.toLocaleString('th-TH')} ฿</p>
+                        {row.dailySpendLimitBaht !== null && (
+                          <p
+                            className={`text-[10px] font-bold ${
+                              row.isDailyLimitReached ? 'text-rose-700' : 'text-stone-500'
+                            }`}
+                          >
+                            วันนี้ {row.todayQualifyingPosSpend.toLocaleString('th-TH')}/
+                            {row.dailySpendLimitBaht.toLocaleString('th-TH')} ฿
+                          </p>
+                        )}
                       </td>
                       <td className="py-3 px-3 text-right font-extrabold text-amber-700 tabular-nums">
-                        {row.lifetimeEarnedTaels.toLocaleString('th-TH')} ตำลึง
+                        <p>{row.lifetimeEarnedTaels.toLocaleString('th-TH')} ตำลึง</p>
+                        {row.questBonusTaels > 0 && (
+                          <p className="text-[10px] text-emerald-700 font-bold">
+                            (+{row.questBonusTaels} โบนัสเควส)
+                          </p>
+                        )}
                       </td>
                       <td className="py-3 px-3 text-right font-bold text-stone-500 tabular-nums">
                         {row.redeemedTaels.toLocaleString('th-TH')} ตำลึง
@@ -1183,6 +2249,9 @@ export const GoldTaelsTabContent: React.FC<GoldTaelsTabProps> = ({
                           </div>
                           <p className="text-[10px] text-stone-500 tabular-nums">
                             ขาดอีก {row.bahtNeededForNextTael.toLocaleString('th-TH')} ฿
+                            {savedQuests.length > 0 && row.isDailyLimitReached
+                              ? ' · ถึงลิมิตวันนี้แล้ว'
+                              : ''}
                           </p>
                         </div>
                       </td>
@@ -1521,6 +2590,93 @@ export const GoldTaelsTabContent: React.FC<GoldTaelsTabProps> = ({
           </div>
         </div>
       )}
+
+      {/* Reject Quest Submission Modal */}
+      {rejectSubTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#140303]/80 backdrop-blur-xs p-4">
+          <div className="bg-[#fffdf8] w-full max-w-md rounded-3xl border-2 border-rose-400 p-6 shadow-2xl space-y-4">
+            <h4 className="text-base font-extrabold text-rose-950">
+              ส่งกลับหลักฐานเควส (ไม่ผ่านการตรวจสอบ)
+            </h4>
+            <p className="text-xs text-stone-600">
+              ลูกค้า <strong>{rejectSubTarget.memberName}</strong> · เควส{' '}
+              <strong>&quot;{rejectSubTarget.questTitle}&quot;</strong>
+            </p>
+            <div>
+              <label className="block text-xs font-bold text-stone-600 mb-1">
+                เหตุผล / ข้อแนะนำให้ลูกค้าส่งรูปใหม่
+              </label>
+              <input
+                type="text"
+                maxLength={180}
+                value={rejectReason}
+                onChange={(e) => setRejectReason(e.target.value)}
+                placeholder="เช่น รูปไม่ชัด / ยังไม่เห็นป้ายร้าน กรุณาถ่ายส่งใหม่อีกครั้ง"
+                className="w-full rounded-xl border border-amber-300 bg-white px-3 py-2 text-xs font-semibold text-red-950 focus:outline-none focus:border-red-800"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRejectSubTarget(null)}
+                className="px-4 py-2 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 text-xs font-bold cursor-pointer"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                disabled={busySubId === rejectSubTarget.id}
+                onClick={async () => {
+                  const target = rejectSubTarget;
+                  setBusySubId(target.id);
+                  try {
+                    const ok = await onReviewGoldTaelQuestSubmission({
+                      submissionId: target.id,
+                      decision: 'rejected',
+                      reviewNote: rejectReason.trim() || 'กรุณาอัปโหลดรูปหลักฐานใหม่อีกครั้ง',
+                    });
+                    if (ok) {
+                      setRejectSubTarget(null);
+                      setRejectReason('');
+                    }
+                  } finally {
+                    setBusySubId(null);
+                  }
+                }}
+                className="px-4 py-2 rounded-xl bg-rose-700 hover:bg-rose-800 disabled:opacity-60 text-white text-xs font-extrabold cursor-pointer"
+              >
+                ยืนยันส่งกลับให้ลูกค้าแก้ไข
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Photo Lightbox Modal */}
+      {zoomPhotoUrl && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-xs p-4"
+          onClick={() => setZoomPhotoUrl(null)}
+        >
+          <div
+            className="relative max-w-3xl w-full flex flex-col items-center gap-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={() => setZoomPhotoUrl(null)}
+              className="self-end p-2 rounded-xl bg-red-800 hover:bg-red-700 text-amber-200 border border-amber-400/50 cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+            <img
+              src={zoomPhotoUrl}
+              alt="Quest proof full preview"
+              className="max-h-[82vh] w-auto rounded-2xl border-2 border-amber-400/60 shadow-2xl object-contain bg-black"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 };
@@ -1542,6 +2698,7 @@ interface CustomerAccumulationTabProps {
   shopOrders: ShopOrder[];
   goldTaelConfig: GoldTaelConfig;
   goldTaelRedemptions: GoldTaelRedemption[];
+  goldTaelQuestClaims: GoldTaelQuestClaim[];
   onDeleteCustomerAccumulationRange: (payload: {
     startDate: string;
     endDate: string;
@@ -1558,6 +2715,7 @@ export const CustomerAccumulationTabContent: React.FC<CustomerAccumulationTabPro
   shopOrders,
   goldTaelConfig,
   goldTaelRedemptions,
+  goldTaelQuestClaims,
   onDeleteCustomerAccumulationRange,
 }) => {
   const [periodPreset, setPeriodPreset] =
@@ -1573,6 +2731,12 @@ export const CustomerAccumulationTabContent: React.FC<CustomerAccumulationTabPro
   const [searchQuery, setSearchQuery] = useState('');
   const [onlyActiveSpenders, setOnlyActiveSpenders] = useState(false);
   const [selectedMemberId, setSelectedMemberId] = useState<number | null>(null);
+  const [nowDateKey, setNowDateKey] = useState(() => toLocalDateStr(new Date()));
+
+  useEffect(() => {
+    const t = setInterval(() => setNowDateKey(toLocalDateStr(new Date())), 30000);
+    return () => clearInterval(t);
+  }, []);
 
   // Admin date-range deletion modal state
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
@@ -1606,19 +2770,23 @@ export const CustomerAccumulationTabContent: React.FC<CustomerAccumulationTabPro
         members,
         shopOrders,
         redemptions: goldTaelRedemptions,
+        questClaims: goldTaelQuestClaims,
         goldTaelConfig: sanitizedConfig,
         startDate: periodBounds.startDate,
         endDate: periodBounds.endDate,
         storeId: storeFilter,
+        nowDateKey,
       }),
     [
       members,
       shopOrders,
       goldTaelRedemptions,
+      goldTaelQuestClaims,
       sanitizedConfig,
       periodBounds.startDate,
       periodBounds.endDate,
       storeFilter,
+      nowDateKey,
     ]
   );
 
@@ -1973,6 +3141,12 @@ export const CustomerAccumulationTabContent: React.FC<CustomerAccumulationTabPro
           </p>
           <p className="text-[11px] text-stone-500 font-semibold mt-1 tabular-nums">
             อัตรา {sanitizedConfig.bahtPerTael.toLocaleString('th-TH')} ฿ / 1 ตำลึง
+            {sanitizeGoldTaelMultiplier(sanitizedConfig.taelMultiplier) !== 1
+              ? ` · ตัวคูณพื้นฐาน ×${sanitizeGoldTaelMultiplier(sanitizedConfig.taelMultiplier)}`
+              : ''}
+            {Object.keys(sanitizedConfig.tierMultipliers || {}).length > 0
+              ? ' (รองรับตัวคูณตามเทียการ์ด)'
+              : ''}
           </p>
         </div>
       </div>
@@ -1995,6 +3169,11 @@ export const CustomerAccumulationTabContent: React.FC<CustomerAccumulationTabPro
                   >
                     {inspectedTier.label}
                   </span>
+                  {inspectedMemberRow.effectiveTaelMultiplier !== 1 && (
+                    <span className="px-2 py-0.5 rounded-md bg-amber-100 border border-amber-300 text-[11px] font-extrabold text-amber-900 tabular-nums">
+                      ตัวคูณ ×{inspectedMemberRow.effectiveTaelMultiplier}
+                    </span>
+                  )}
                 </div>
                 <p className="text-xs text-stone-500 mt-0.5 tabular-nums">
                   รหัส {inspectedMemberRow.member.code}
@@ -2044,17 +3223,23 @@ export const CustomerAccumulationTabContent: React.FC<CustomerAccumulationTabPro
                 {inspectedMemberRow.remainingTaels.toLocaleString('th-TH')} ตำลึง
               </p>
               <p className="text-[11px] text-emerald-700/80 tabular-nums mt-0.5">
-                งวดนี้ +{inspectedMemberRow.periodEarnedTaels} · ใช้ไป{' '}
-                {inspectedMemberRow.redeemedTaels}
+                งวดนี้ +{inspectedMemberRow.periodEarnedTaels}
+                {inspectedMemberRow.questBonusTaels > 0
+                  ? ` · เควส +${inspectedMemberRow.questBonusTaels}`
+                  : ''}{' '}
+                · ใช้ไป {inspectedMemberRow.redeemedTaels}
               </p>
             </div>
             <div className="p-4 rounded-2xl bg-white border border-stone-200">
-              <p className="text-[11px] font-bold text-stone-500">ยอดซื้อ POS สะสมตลอดกาล</p>
+              <p className="text-[11px] font-bold text-stone-500">ยอดสะสมรอบนี้ (จำกัดลิมิต)</p>
               <p className="text-xl font-extrabold text-red-900 mt-1 tabular-nums">
                 {inspectedMemberRow.lifetimePosSpend.toLocaleString('th-TH')} ฿
               </p>
               <p className="text-[11px] text-stone-500 tabular-nums mt-0.5">
-                รวมทั้งหมด {inspectedMemberRow.lifetimeOrderCount} บิล
+                รวม {inspectedMemberRow.lifetimeOrderCount} บิล
+                {inspectedMemberRow.dailySpendLimitBaht !== null
+                  ? ` · วันนี้ ${inspectedMemberRow.todayQualifyingPosSpend.toLocaleString('th-TH')}/${inspectedMemberRow.dailySpendLimitBaht.toLocaleString('th-TH')} ฿`
+                  : ''}
               </p>
             </div>
           </div>
@@ -2251,6 +3436,11 @@ export const CustomerAccumulationTabContent: React.FC<CustomerAccumulationTabPro
                           >
                             {row.member.tier}
                           </span>
+                          {row.effectiveTaelMultiplier !== 1 && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-amber-100 border border-amber-300 text-[10px] font-extrabold text-amber-900 tabular-nums shrink-0">
+                              ×{row.effectiveTaelMultiplier}
+                            </span>
+                          )}
                           <div>
                             <p className="font-extrabold text-red-950">{row.member.name}</p>
                             <p className="text-[11px] text-stone-400 tabular-nums">
@@ -2542,28 +3732,68 @@ export const CustomerAccumulationTabContent: React.FC<CustomerAccumulationTabPro
 interface CustomerRedemptionsTabProps {
   isFullAdmin: boolean;
   goldTaelRedemptions: GoldTaelRedemption[];
+  goldTaelQuestClaims: GoldTaelQuestClaim[];
+  goldTaelQuestSubmissions: GoldTaelQuestSubmission[];
   goldTaelConfig: GoldTaelConfig;
   members: Member[];
+  focusSubmissionsNonce?: number;
   onToggleRedemptionFulfilled: (
     redemptionId: number,
     nextFulfilled: boolean
   ) => Promise<void>;
   onDeleteGoldTaelRedemption: (redemptionId: number) => Promise<void>;
+  onToggleQuestClaimFulfilled: (
+    claimId: number,
+    nextFulfilled: boolean
+  ) => Promise<void>;
+  onDeleteGoldTaelQuestClaim: (claimId: number) => Promise<void>;
+  onReviewGoldTaelQuestSubmission: (payload: {
+    submissionId: number;
+    decision: 'approved' | 'rejected';
+    reviewNote?: string;
+  }) => Promise<boolean>;
+  onDeleteGoldTaelQuestSubmission: (submissionId: number) => Promise<void>;
 }
 
 export const CustomerRedemptionsTabContent: React.FC<CustomerRedemptionsTabProps> = ({
   isFullAdmin,
   goldTaelRedemptions,
+  goldTaelQuestClaims,
+  goldTaelQuestSubmissions,
   goldTaelConfig,
   members,
+  focusSubmissionsNonce,
   onToggleRedemptionFulfilled,
   onDeleteGoldTaelRedemption,
+  onToggleQuestClaimFulfilled,
+  onDeleteGoldTaelQuestClaim,
+  onReviewGoldTaelQuestSubmission,
+  onDeleteGoldTaelQuestSubmission,
 }) => {
+  const [viewKind, setViewKind] = useState<'redemptions' | 'quests' | 'submissions'>('redemptions');
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'fulfilled'>('all');
+  const [submissionFilter, setSubmissionFilter] = useState<'all' | 'pending' | 'approved' | 'rejected'>('all');
   const [busyRedemptionId, setBusyRedemptionId] = useState<number | null>(null);
+  const [busyQuestClaimId, setBusyQuestClaimId] = useState<number | null>(null);
+  const [busySubmissionId, setBusySubmissionId] = useState<number | null>(null);
   const [confirmDeleteTarget, setConfirmDeleteTarget] =
     useState<GoldTaelRedemption | null>(null);
+  const [confirmDeleteQuestClaim, setConfirmDeleteQuestClaim] =
+    useState<GoldTaelQuestClaim | null>(null);
+  const [rejectSubmissionTarget, setRejectSubmissionTarget] =
+    useState<GoldTaelQuestSubmission | null>(null);
+  const [rejectSubmissionNote, setRejectSubmissionNote] = useState('');
+  const [confirmDeleteSubmission, setConfirmDeleteSubmission] =
+    useState<GoldTaelQuestSubmission | null>(null);
+  const [submissionLightboxUrl, setSubmissionLightboxUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (focusSubmissionsNonce && focusSubmissionsNonce > 0) {
+      setViewKind('submissions');
+      setSubmissionFilter('pending');
+    }
+  }, [focusSubmissionsNonce]);
 
   const sanitizedConfig = useMemo(
     () => sanitizeGoldTaelConfig(goldTaelConfig),
@@ -2576,6 +3806,12 @@ export const CustomerRedemptionsTabContent: React.FC<CustomerRedemptionsTabProps
     return map;
   }, [sanitizedConfig.rewards]);
 
+  const questById = useMemo(() => {
+    const map = new Map<string, GoldTaelQuestItem>();
+    (sanitizedConfig.quests || []).forEach((q) => map.set(String(q.id), q));
+    return map;
+  }, [sanitizedConfig.quests]);
+
   const memberById = useMemo(() => {
     const map = new Map<number, Member>();
     (members || []).forEach((m) => map.set(Number(m.id), m));
@@ -2583,17 +3819,38 @@ export const CustomerRedemptionsTabContent: React.FC<CustomerRedemptionsTabProps
   }, [members]);
 
   const summary = useMemo(() => {
-    const all = goldTaelRedemptions || [];
-    const fulfilledCount = all.filter((r) => Boolean(r.isFulfilled)).length;
-    const pendingCount = all.length - fulfilledCount;
-    const totalTaels = all.reduce((s, r) => s + Number(r.taelsSpent || 0), 0);
+    const allRed = goldTaelRedemptions || [];
+    const fulfilledRed = allRed.filter((r) => Boolean(r.isFulfilled)).length;
+    const pendingRed = allRed.length - fulfilledRed;
+    const totalTaels = allRed.reduce((s, r) => s + Number(r.taelsSpent || 0), 0);
+
+    const allQuests = goldTaelQuestClaims || [];
+    const fulfilledQuest = allQuests.filter((c) => Boolean(c.isFulfilled)).length;
+    const pendingQuest = allQuests.length - fulfilledQuest;
+
+    const allSubs = goldTaelQuestSubmissions || [];
+    const pendingApprovalSubs = allSubs.filter((s) => {
+      if (s.status !== 'pending') return false;
+      const q = questById.get(String(s.questId));
+      return Boolean(q?.requireAdminApproval);
+    }).length;
+    const approvedSubs = allSubs.filter((s) => s.status === 'approved').length;
+    const rejectedSubs = allSubs.filter((s) => s.status === 'rejected').length;
+
     return {
-      totalCount: all.length,
-      fulfilledCount,
-      pendingCount,
+      totalCount: allRed.length,
+      fulfilledCount: fulfilledRed,
+      pendingCount: pendingRed,
       totalTaels,
+      questTotalCount: allQuests.length,
+      questFulfilledCount: fulfilledQuest,
+      questPendingCount: pendingQuest,
+      subTotalCount: allSubs.length,
+      subPendingCount: pendingApprovalSubs,
+      subApprovedCount: approvedSubs,
+      subRejectedCount: rejectedSubs,
     };
-  }, [goldTaelRedemptions]);
+  }, [goldTaelRedemptions, goldTaelQuestClaims, goldTaelQuestSubmissions, questById]);
 
   const filteredRedemptions = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -2612,6 +3869,40 @@ export const CustomerRedemptionsTabContent: React.FC<CustomerRedemptionsTabProps
     });
   }, [goldTaelRedemptions, searchQuery, statusFilter]);
 
+  const filteredQuestClaims = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return (goldTaelQuestClaims || []).filter((cl) => {
+      const fulfilled = Boolean(cl.isFulfilled);
+      if (statusFilter === 'pending' && fulfilled) return false;
+      if (statusFilter === 'fulfilled' && !fulfilled) return false;
+      if (!q) return true;
+      return (
+        String(cl.memberName || '').toLowerCase().includes(q) ||
+        String(cl.memberCode || '').toLowerCase().includes(q) ||
+        String(cl.questTitle || '').toLowerCase().includes(q) ||
+        String(cl.rewardName || '').toLowerCase().includes(q) ||
+        String(cl.note || '').toLowerCase().includes(q)
+      );
+    });
+  }, [goldTaelQuestClaims, searchQuery, statusFilter]);
+
+  const filteredSubmissions = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return (goldTaelQuestSubmissions || []).filter((sub) => {
+      if (submissionFilter === 'pending' && sub.status !== 'pending') return false;
+      if (submissionFilter === 'approved' && sub.status !== 'approved') return false;
+      if (submissionFilter === 'rejected' && sub.status !== 'rejected') return false;
+      if (!q) return true;
+      return (
+        String(sub.memberName || '').toLowerCase().includes(q) ||
+        String(sub.memberCode || '').toLowerCase().includes(q) ||
+        String(sub.questTitle || '').toLowerCase().includes(q) ||
+        String(sub.note || '').toLowerCase().includes(q) ||
+        String(sub.reviewNote || '').toLowerCase().includes(q)
+      );
+    });
+  }, [goldTaelQuestSubmissions, searchQuery, submissionFilter]);
+
   const handleToggle = async (rec: GoldTaelRedemption) => {
     if (!isFullAdmin || busyRedemptionId !== null) return;
     setBusyRedemptionId(rec.id);
@@ -2619,6 +3910,16 @@ export const CustomerRedemptionsTabContent: React.FC<CustomerRedemptionsTabProps
       await onToggleRedemptionFulfilled(rec.id, !Boolean(rec.isFulfilled));
     } finally {
       setBusyRedemptionId(null);
+    }
+  };
+
+  const handleToggleQuest = async (cl: GoldTaelQuestClaim) => {
+    if (!isFullAdmin || busyQuestClaimId !== null) return;
+    setBusyQuestClaimId(cl.id);
+    try {
+      await onToggleQuestClaimFulfilled(cl.id, !Boolean(cl.isFulfilled));
+    } finally {
+      setBusyQuestClaimId(null);
     }
   };
 
@@ -2633,63 +3934,192 @@ export const CustomerRedemptionsTabContent: React.FC<CustomerRedemptionsTabProps
             </div>
             <div>
               <h3 className="text-lg font-extrabold text-amber-300">
-                ลูกค้าแลกของรางวัล &amp; เช็คสถานะส่งมอบ (Wangdynasty)
+                ลูกค้าแลกของรางวัล · รางวัลจากเควส &amp; ตรวจรูปยืนยันเควส (Wangdynasty)
               </h3>
               <p className="text-xs text-amber-100/80 mt-0.5">
-                ดูประวัติการแลกของรางวัลทั้งหมด กดติ๊ก &quot;ลูกค้าได้รับแล้ว&quot; หรือ &quot;ยังไม่ได้รับ&quot; แล้วสถานะจะซิงค์ขึ้นหน้า Member ของลูกค้าทันที
+                ดูประวัติการแลกของรางวัล การกดรับของรางวัลจากเควส และตรวจสอบรูปหลักฐานเควสเพื่อยืนยันให้ลูกค้ากดรับรางวัล
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-xs font-extrabold tabular-nums">
             <span className="px-3.5 py-1.5 rounded-full bg-amber-500/20 text-amber-200 border border-amber-400/40">
-              รอส่งมอบ: {summary.pendingCount.toLocaleString('th-TH')} รายการ
+              รอส่งมอบรวม: {(summary.pendingCount + summary.questPendingCount).toLocaleString('th-TH')} รายการ
             </span>
-            <span className="px-3.5 py-1.5 rounded-full bg-emerald-500/20 text-emerald-200 border border-emerald-400/40">
-              ได้รับแล้ว: {summary.fulfilledCount.toLocaleString('th-TH')} รายการ
-            </span>
+            {summary.subPendingCount > 0 && (
+              <span className="px-3.5 py-1.5 rounded-full bg-rose-500/25 text-rose-200 border border-rose-400/50">
+                รอตรวจรูป/ยืนยันเควส: {summary.subPendingCount.toLocaleString('th-TH')} รายการ
+              </span>
+            )}
           </div>
+        </div>
+
+        {/* Mode Switcher */}
+        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-amber-500/30">
+          <button
+            type="button"
+            onClick={() => setViewKind('redemptions')}
+            className={`px-4 py-2 rounded-xl text-xs font-extrabold inline-flex items-center gap-2 cursor-pointer transition-colors ${
+              viewKind === 'redemptions'
+                ? 'bg-amber-500 text-red-950'
+                : 'bg-black/30 text-amber-100/80 hover:bg-black/45 border border-amber-500/30'
+            }`}
+          >
+            <Gift className="w-4 h-4" />
+            <span>แลกด้วยตำลึงทอง ({summary.totalCount})</span>
+            {summary.pendingCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded-md bg-red-800 text-amber-200 text-[10px] tabular-nums">
+                รอรับ {summary.pendingCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setViewKind('quests')}
+            className={`px-4 py-2 rounded-xl text-xs font-extrabold inline-flex items-center gap-2 cursor-pointer transition-colors ${
+              viewKind === 'quests'
+                ? 'bg-amber-500 text-red-950'
+                : 'bg-black/30 text-amber-100/80 hover:bg-black/45 border border-amber-500/30'
+            }`}
+          >
+            <Target className="w-4 h-4" />
+            <span>รางวัลจากเควส ({summary.questTotalCount})</span>
+            {summary.questPendingCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded-md bg-red-800 text-amber-200 text-[10px] tabular-nums">
+                รอรับ {summary.questPendingCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setViewKind('submissions')}
+            className={`px-4 py-2 rounded-xl text-xs font-extrabold inline-flex items-center gap-2 cursor-pointer transition-colors ${
+              viewKind === 'submissions'
+                ? 'bg-amber-500 text-red-950'
+                : 'bg-black/30 text-amber-100/80 hover:bg-black/45 border border-amber-500/30'
+            }`}
+          >
+            <Camera className="w-4 h-4" />
+            <span>ตรวจรูป &amp; ยืนยันเควส ({summary.subTotalCount})</span>
+            {summary.subPendingCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded-md bg-rose-700 text-white text-[10px] tabular-nums">
+                รอตรวจ {summary.subPendingCount}
+              </span>
+            )}
+          </button>
         </div>
 
         {/* KPI Cards */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 pt-2 border-t border-amber-500/30">
-          <div className="rounded-2xl bg-black/25 border border-amber-500/25 p-3.5">
-            <p className="text-[11px] text-amber-200/75 font-bold">แลกรางวัลทั้งหมด</p>
-            <p className="text-xl font-extrabold text-amber-300 mt-0.5 tabular-nums">
-              {summary.totalCount.toLocaleString('th-TH')} ครั้ง
-            </p>
-          </div>
-          <div className="rounded-2xl bg-black/25 border border-amber-500/25 p-3.5">
-            <p className="text-[11px] text-amber-200/75 font-bold">ยังไม่ได้รับ (รอส่งมอบ)</p>
-            <p className="text-xl font-extrabold text-amber-200 mt-0.5 tabular-nums">
-              {summary.pendingCount.toLocaleString('th-TH')} รายการ
-            </p>
-          </div>
-          <div className="rounded-2xl bg-black/25 border border-amber-500/25 p-3.5">
-            <p className="text-[11px] text-amber-200/75 font-bold">ลูกค้าได้รับแล้ว</p>
-            <p className="text-xl font-extrabold text-emerald-300 mt-0.5 tabular-nums">
-              {summary.fulfilledCount.toLocaleString('th-TH')} รายการ
-            </p>
-          </div>
-          <div className="rounded-2xl bg-black/25 border border-amber-500/25 p-3.5">
-            <p className="text-[11px] text-amber-200/75 font-bold">ตำลึงทองที่ใช้แลกรวม</p>
-            <p className="text-xl font-extrabold text-white mt-0.5 tabular-nums">
-              {summary.totalTaels.toLocaleString('th-TH')} ตำลึง
-            </p>
-          </div>
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 pt-2 border-t border-amber-500/20">
+          {viewKind === 'redemptions' ? (
+            <>
+              <div className="rounded-2xl bg-black/25 border border-amber-500/25 p-3.5">
+                <p className="text-[11px] text-amber-200/75 font-bold">แลกรางวัลทั้งหมด</p>
+                <p className="text-xl font-extrabold text-amber-300 mt-0.5 tabular-nums">
+                  {summary.totalCount.toLocaleString('th-TH')} ครั้ง
+                </p>
+              </div>
+              <div className="rounded-2xl bg-black/25 border border-amber-500/25 p-3.5">
+                <p className="text-[11px] text-amber-200/75 font-bold">ยังไม่ได้รับ (รอส่งมอบ)</p>
+                <p className="text-xl font-extrabold text-amber-200 mt-0.5 tabular-nums">
+                  {summary.pendingCount.toLocaleString('th-TH')} รายการ
+                </p>
+              </div>
+              <div className="rounded-2xl bg-black/25 border border-amber-500/25 p-3.5">
+                <p className="text-[11px] text-amber-200/75 font-bold">ลูกค้าได้รับแล้ว</p>
+                <p className="text-xl font-extrabold text-emerald-300 mt-0.5 tabular-nums">
+                  {summary.fulfilledCount.toLocaleString('th-TH')} รายการ
+                </p>
+              </div>
+              <div className="rounded-2xl bg-black/25 border border-amber-500/25 p-3.5">
+                <p className="text-[11px] text-amber-200/75 font-bold">ตำลึงทองที่ใช้แลกรวม</p>
+                <p className="text-xl font-extrabold text-white mt-0.5 tabular-nums">
+                  {summary.totalTaels.toLocaleString('th-TH')} ตำลึง
+                </p>
+              </div>
+            </>
+          ) : viewKind === 'quests' ? (
+            <>
+              <div className="rounded-2xl bg-black/25 border border-amber-500/25 p-3.5">
+                <p className="text-[11px] text-amber-200/75 font-bold">รับรางวัลเควสทั้งหมด</p>
+                <p className="text-xl font-extrabold text-amber-300 mt-0.5 tabular-nums">
+                  {summary.questTotalCount.toLocaleString('th-TH')} ครั้ง
+                </p>
+              </div>
+              <div className="rounded-2xl bg-black/25 border border-amber-500/25 p-3.5">
+                <p className="text-[11px] text-amber-200/75 font-bold">ยังไม่ได้รับ (รอส่งมอบ)</p>
+                <p className="text-xl font-extrabold text-amber-200 mt-0.5 tabular-nums">
+                  {summary.questPendingCount.toLocaleString('th-TH')} รายการ
+                </p>
+              </div>
+              <div className="rounded-2xl bg-black/25 border border-amber-500/25 p-3.5">
+                <p className="text-[11px] text-amber-200/75 font-bold">ลูกค้าได้รับแล้ว</p>
+                <p className="text-xl font-extrabold text-emerald-300 mt-0.5 tabular-nums">
+                  {summary.questFulfilledCount.toLocaleString('th-TH')} รายการ
+                </p>
+              </div>
+              <div className="rounded-2xl bg-black/25 border border-amber-500/25 p-3.5">
+                <p className="text-[11px] text-amber-200/75 font-bold">เควสที่เปิดใช้งาน</p>
+                <p className="text-xl font-extrabold text-white mt-0.5 tabular-nums">
+                  {(sanitizedConfig.quests || []).filter((q) => q.enabled).length} เควส
+                </p>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="rounded-2xl bg-black/25 border border-amber-500/25 p-3.5">
+                <p className="text-[11px] text-amber-200/75 font-bold">หลักฐานส่งตรวจทั้งหมด</p>
+                <p className="text-xl font-extrabold text-amber-300 mt-0.5 tabular-nums">
+                  {summary.subTotalCount.toLocaleString('th-TH')} รายการ
+                </p>
+              </div>
+              <div className="rounded-2xl bg-black/25 border border-amber-500/25 p-3.5">
+                <p className="text-[11px] text-amber-200/75 font-bold">รอ Admin ตรวจสอบ/ยืนยัน</p>
+                <p className="text-xl font-extrabold text-amber-200 mt-0.5 tabular-nums">
+                  {summary.subPendingCount.toLocaleString('th-TH')} รายการ
+                </p>
+              </div>
+              <div className="rounded-2xl bg-black/25 border border-amber-500/25 p-3.5">
+                <p className="text-[11px] text-amber-200/75 font-bold">ยืนยันผ่านแล้ว</p>
+                <p className="text-xl font-extrabold text-emerald-300 mt-0.5 tabular-nums">
+                  {summary.subApprovedCount.toLocaleString('th-TH')} รายการ
+                </p>
+              </div>
+              <div className="rounded-2xl bg-black/25 border border-amber-500/25 p-3.5">
+                <p className="text-[11px] text-amber-200/75 font-bold">ไม่ผ่าน / ส่งใหม่</p>
+                <p className="text-xl font-extrabold text-rose-300 mt-0.5 tabular-nums">
+                  {summary.subRejectedCount.toLocaleString('th-TH')} รายการ
+                </p>
+              </div>
+            </>
+          )}
         </div>
       </div>
 
-      {/* Redemption History & Delivery Check-off Table */}
+      {/* Redemption / Quest Claim / Proof Review Table */}
       <div className="bg-[#fffdf8] rounded-3xl border border-amber-300/80 p-6 shadow-xs space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div>
             <h4 className="text-base font-extrabold text-red-950 flex items-center gap-2">
-              <History className="w-5 h-5 text-red-700" />
-              <span>ประวัติการแลกของรางวัลลูกค้า ({filteredRedemptions.length})</span>
+              {viewKind === 'submissions' ? (
+                <Camera className="w-5 h-5 text-red-700" />
+              ) : (
+                <History className="w-5 h-5 text-red-700" />
+              )}
+              <span>
+                {viewKind === 'redemptions'
+                  ? `ประวัติการแลกของรางวัลด้วยตำลึงทอง (${filteredRedemptions.length})`
+                  : viewKind === 'quests'
+                    ? `ประวัติการรับของรางวัลจากเควส (${filteredQuestClaims.length})`
+                    : `รายการส่งรูป & คำขอยืนยันเควสลูกค้า (${filteredSubmissions.length})`}
+              </span>
             </h4>
             <p className="text-xs text-stone-500 mt-0.5">
-              กดปุ่มเช็คสถานะด้านขวาเพื่อสลับระหว่าง &quot;ยังไม่ได้รับ&quot; และ &quot;ลูกค้าได้รับแล้ว&quot;
+              {viewKind === 'submissions'
+                ? 'คลิกรูปภาพเพื่อขยายเต็มจอ และกด "ยืนยันผ่าน" เพื่อให้ลูกค้าสามารถกดรับของรางวัลเควสได้ทันที'
+                : 'กดปุ่มเช็คสถานะด้านขวาเพื่อสลับระหว่าง "ยังไม่ได้รับ" และ "ลูกค้าได้รับแล้ว"'}
             </p>
           </div>
 
@@ -2700,69 +4130,433 @@ export const CustomerRedemptionsTabContent: React.FC<CustomerRedemptionsTabProps
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="ค้นหาชื่อลูกค้า / รหัส / ของรางวัล..."
+                placeholder="ค้นหาชื่อลูกค้า / รหัส / เควส / ของรางวัล..."
                 className="pl-9 pr-3 py-2 rounded-xl border border-amber-200 bg-white text-xs font-semibold text-red-950 focus:outline-none focus:border-red-800"
               />
             </div>
 
-            <div className="flex rounded-xl border border-amber-200 bg-white p-0.5 text-[11px] font-extrabold">
-              {(
-                [
-                  { id: 'all', label: `ทั้งหมด (${summary.totalCount})` },
-                  { id: 'pending', label: `ยังไม่ได้รับ (${summary.pendingCount})` },
-                  { id: 'fulfilled', label: `ได้รับแล้ว (${summary.fulfilledCount})` },
-                ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setStatusFilter(tab.id)}
-                  className={`px-3 py-1.5 rounded-lg cursor-pointer transition-colors tabular-nums ${
-                    statusFilter === tab.id
-                      ? 'bg-red-800 text-amber-200'
-                      : 'text-stone-600 hover:bg-amber-50'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
+            {viewKind === 'submissions' ? (
+              <div className="flex rounded-xl border border-amber-200 bg-white p-0.5 text-[11px] font-extrabold">
+                {(
+                  [
+                    { id: 'all', label: `ทั้งหมด (${summary.subTotalCount})` },
+                    { id: 'pending', label: `รอตรวจ (${goldTaelQuestSubmissions.filter((s) => s.status === 'pending').length})` },
+                    { id: 'approved', label: `ยืนยันแล้ว (${summary.subApprovedCount})` },
+                    { id: 'rejected', label: `ไม่ผ่าน (${summary.subRejectedCount})` },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setSubmissionFilter(tab.id)}
+                    className={`px-3 py-1.5 rounded-lg cursor-pointer transition-colors tabular-nums ${
+                      submissionFilter === tab.id
+                        ? 'bg-red-800 text-amber-200'
+                        : 'text-stone-600 hover:bg-amber-50'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div className="flex rounded-xl border border-amber-200 bg-white p-0.5 text-[11px] font-extrabold">
+                {(
+                  [
+                    {
+                      id: 'all',
+                      label: `ทั้งหมด (${viewKind === 'redemptions' ? summary.totalCount : summary.questTotalCount})`,
+                    },
+                    {
+                      id: 'pending',
+                      label: `ยังไม่ได้รับ (${viewKind === 'redemptions' ? summary.pendingCount : summary.questPendingCount})`,
+                    },
+                    {
+                      id: 'fulfilled',
+                      label: `ได้รับแล้ว (${viewKind === 'redemptions' ? summary.fulfilledCount : summary.questFulfilledCount})`,
+                    },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setStatusFilter(tab.id)}
+                    className={`px-3 py-1.5 rounded-lg cursor-pointer transition-colors tabular-nums ${
+                      statusFilter === tab.id
+                        ? 'bg-red-800 text-amber-200'
+                        : 'text-stone-600 hover:bg-amber-50'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         </div>
 
-        {filteredRedemptions.length === 0 ? (
+        {viewKind === 'submissions' ? (
+          filteredSubmissions.length === 0 ? (
+            <div className="py-10 text-center text-xs text-stone-400 border border-dashed border-amber-200 rounded-2xl">
+              ยังไม่มีรายการส่งรูปหลักฐานหรือคำขอยืนยันเควสจากลูกค้า
+            </div>
+          ) : (
+            <div className="overflow-x-auto border border-amber-200/80 rounded-2xl bg-white">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-amber-50/75 border-b border-amber-200 text-red-950 font-extrabold">
+                    <th className="py-3 px-3">วัน/เวลาที่ส่ง</th>
+                    <th className="py-3 px-3">ลูกค้า (Member)</th>
+                    <th className="py-3 px-3">เควสที่ส่งหลักฐาน</th>
+                    <th className="py-3 px-3">รูปหลักฐาน</th>
+                    <th className="py-3 px-3">สถานะ / ผลตรวจ</th>
+                    <th className="py-3 px-3">ยืนยัน / จัดการ</th>
+                    {isFullAdmin && <th className="py-3 px-3 text-right">ลบ</th>}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-amber-100">
+                  {filteredSubmissions.map((sub) => {
+                    const matchedMember = memberById.get(Number(sub.memberId));
+                    const tierObj = matchedMember
+                      ? MEMBER_TIERS.find((t) => t.id === matchedMember.tier) || null
+                      : null;
+                    const linkedQuest = questById.get(String(sub.questId));
+                    const requiresApproval = Boolean(linkedQuest?.requireAdminApproval);
+                    const isBusy = busySubmissionId === sub.id;
+
+                    return (
+                      <tr
+                        key={sub.id}
+                        className={
+                          sub.status === 'approved'
+                            ? 'bg-emerald-50/25 hover:bg-emerald-50/50'
+                            : sub.status === 'rejected'
+                              ? 'bg-rose-50/25 hover:bg-rose-50/50'
+                              : 'hover:bg-amber-50/40'
+                        }
+                      >
+                        <td className="py-3 px-3 text-stone-600 whitespace-nowrap tabular-nums">
+                          {sub.submittedAt}
+                        </td>
+                        <td className="py-3 px-3">
+                          <div className="flex items-center gap-2">
+                            {tierObj && (
+                              <span
+                                className={`px-2 py-0.5 rounded-md border text-[10px] font-extrabold shrink-0 ${tierObj.badgeBg}`}
+                              >
+                                {tierObj.id}
+                              </span>
+                            )}
+                            <div>
+                              <p className="font-extrabold text-red-950">{sub.memberName}</p>
+                              <p className="text-[11px] text-stone-400 tabular-nums">
+                                {sub.memberCode || '—'}
+                              </p>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="py-3 px-3">
+                          <p className="font-extrabold text-red-950">{sub.questTitle}</p>
+                          <p className="text-[11px] text-stone-500">
+                            {sub.questType === 'daily' ? 'รายวัน (รี 00:00)' : 'ประจำรอบ'}
+                            {sub.periodKey ? ` · ${sub.periodKey}` : ''}
+                          </p>
+                          {sub.note && (
+                            <p className="text-[11px] text-stone-600 mt-0.5">
+                              หมายเหตุลูกค้า: {sub.note}
+                            </p>
+                          )}
+                        </td>
+                        <td className="py-3 px-3">
+                          {sub.photoDataUrl ? (
+                            <button
+                              type="button"
+                              onClick={() => setSubmissionLightboxUrl(sub.photoDataUrl || null)}
+                              className="w-16 h-16 rounded-xl overflow-hidden border border-amber-300 bg-stone-100 cursor-pointer hover:opacity-90 block"
+                              title="คลิกดูรูปเต็ม"
+                            >
+                              <img
+                                src={sub.photoDataUrl}
+                                alt={sub.questTitle}
+                                className="w-full h-full object-cover"
+                              />
+                            </button>
+                          ) : (
+                            <span className="text-[11px] text-stone-400">ไม่มีรูป (คำขอยืนยัน)</span>
+                          )}
+                        </td>
+                        <td className="py-3 px-3">
+                          {sub.status === 'approved' ? (
+                            <div className="space-y-0.5">
+                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-emerald-100 border border-emerald-300 text-emerald-900 text-[11px] font-extrabold">
+                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" />
+                                <span>แอดมินยืนยันแล้ว</span>
+                              </span>
+                              {(sub.reviewedBy || sub.reviewedAt) && (
+                                <p className="text-[10px] text-emerald-800/80">
+                                  {sub.reviewedBy ? `โดย ${sub.reviewedBy}` : ''}{' '}
+                                  {sub.reviewedAt || ''}
+                                </p>
+                              )}
+                            </div>
+                          ) : sub.status === 'rejected' ? (
+                            <div className="space-y-0.5">
+                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-rose-100 border border-rose-300 text-rose-900 text-[11px] font-extrabold">
+                                <XCircle className="w-3.5 h-3.5 text-rose-700" />
+                                <span>ไม่ผ่าน (ส่งใหม่)</span>
+                              </span>
+                              {sub.reviewNote && (
+                                <p className="text-[10px] text-rose-800">{sub.reviewNote}</p>
+                              )}
+                            </div>
+                          ) : requiresApproval ? (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-amber-100 border border-amber-300 text-amber-900 text-[11px] font-extrabold">
+                              <Clock className="w-3.5 h-3.5 text-amber-700" />
+                              <span>รอแอดมินยืนยัน</span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-extrabold">
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" />
+                              <span>ส่งรูปสำเร็จ (ไม่ต้องรออนุมัติ)</span>
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-3">
+                          {isFullAdmin && (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {sub.status !== 'approved' && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={async () => {
+                                    setBusySubmissionId(sub.id);
+                                    try {
+                                      await onReviewGoldTaelQuestSubmission({
+                                        submissionId: sub.id,
+                                        decision: 'approved',
+                                      });
+                                    } finally {
+                                      setBusySubmissionId(null);
+                                    }
+                                  }}
+                                  className="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  <span>{isBusy ? 'กำลังบันทึก...' : 'ยืนยันผ่าน'}</span>
+                                </button>
+                              )}
+                              {sub.status !== 'rejected' && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => {
+                                    setRejectSubmissionTarget(sub);
+                                    setRejectSubmissionNote('');
+                                  }}
+                                  className="px-2.5 py-1.5 rounded-xl bg-rose-100 hover:bg-rose-200 text-rose-800 border border-rose-300 text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                >
+                                  <XCircle className="w-3.5 h-3.5" />
+                                  <span>ไม่ผ่าน</span>
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </td>
+                        {isFullAdmin && (
+                          <td className="py-3 px-3 text-right">
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteSubmission(sub)}
+                              title="ลบรายการหลักฐาน"
+                              className="p-1.5 rounded-lg text-stone-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )
+        ) : viewKind === 'redemptions' ? (
+          filteredRedemptions.length === 0 ? (
+            <div className="py-10 text-center text-xs text-stone-400 border border-dashed border-amber-200 rounded-2xl">
+              ไม่พบประวัติการแลกของรางวัลที่ตรงตามเงื่อนไข
+            </div>
+          ) : (
+            <div className="overflow-x-auto border border-amber-200/80 rounded-2xl bg-white">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-amber-50/75 border-b border-amber-200 text-red-950 font-extrabold">
+                    <th className="py-3 px-3">วัน/เวลาแลก</th>
+                    <th className="py-3 px-3">ลูกค้า (Member)</th>
+                    <th className="py-3 px-3">ของรางวัลที่แลก</th>
+                    <th className="py-3 px-3 text-right">ใช้ตำลึง</th>
+                    <th className="py-3 px-3">ผู้ทำรายการ / หมายเหตุ</th>
+                    <th className="py-3 px-3">สถานะรับของรางวัล</th>
+                    {isFullAdmin && <th className="py-3 px-3 text-right">ลบ</th>}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-amber-100">
+                  {filteredRedemptions.map((rec) => {
+                    const matchedReward = rewardById.get(rec.rewardId);
+                    const matchedMember = memberById.get(Number(rec.memberId));
+                    const tierObj = matchedMember
+                      ? MEMBER_TIERS.find((t) => t.id === matchedMember.tier) || null
+                      : null;
+                    const validImg =
+                      matchedReward?.imageUrl && isSafeHttpUrl(matchedReward.imageUrl);
+                    const isFulfilled = Boolean(rec.isFulfilled);
+                    const isBusy = busyRedemptionId === rec.id;
+
+                    return (
+                      <tr
+                        key={rec.id}
+                        className={
+                          isFulfilled
+                            ? 'bg-emerald-50/25 hover:bg-emerald-50/50'
+                            : 'hover:bg-amber-50/40'
+                        }
+                      >
+                        <td className="py-3 px-3 text-stone-600 whitespace-nowrap tabular-nums">
+                          {rec.redeemedAt}
+                        </td>
+                        <td className="py-3 px-3">
+                          <div className="flex items-center gap-2">
+                            {tierObj && (
+                              <span
+                                className={`px-2 py-0.5 rounded-md border text-[10px] font-extrabold shrink-0 ${tierObj.badgeBg}`}
+                              >
+                                {tierObj.id}
+                              </span>
+                            )}
+                            <div>
+                              <p className="font-extrabold text-red-950">
+                                {rec.memberName}
+                              </p>
+                              <p className="text-[11px] text-stone-400 tabular-nums">
+                                {rec.memberCode || '—'}
+                              </p>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="py-3 px-3">
+                          <div className="flex items-center gap-2.5">
+                            <div className="w-10 h-10 rounded-xl border border-amber-200 bg-amber-50/70 overflow-hidden flex items-center justify-center shrink-0">
+                              {validImg ? (
+                                <img
+                                  src={matchedReward!.imageUrl}
+                                  alt={rec.rewardName}
+                                  referrerPolicy="no-referrer"
+                                  className="w-full h-full object-cover"
+                                />
+                              ) : (
+                                <Gift className="w-4 h-4 text-amber-600" />
+                              )}
+                            </div>
+                            <span className="font-extrabold text-stone-900">
+                              {rec.rewardName}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="py-3 px-3 text-right font-extrabold text-amber-700 whitespace-nowrap tabular-nums">
+                          -{Number(rec.taelsSpent || 0).toLocaleString('th-TH')} ตำลึง
+                        </td>
+                        <td className="py-3 px-3 text-stone-600">
+                          <p className="font-semibold text-stone-700">{rec.redeemedBy}</p>
+                          {rec.note && (
+                            <p className="text-[11px] text-stone-400 mt-0.5">{rec.note}</p>
+                          )}
+                        </td>
+                        <td className="py-3 px-3">
+                          <div className="space-y-1">
+                            <button
+                              type="button"
+                              disabled={!isFullAdmin || isBusy}
+                              onClick={() => void handleToggle(rec)}
+                              className={`px-3 py-1.5 rounded-xl border text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60 whitespace-nowrap ${
+                                isFulfilled
+                                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700'
+                                  : 'bg-amber-100 hover:bg-amber-200 text-amber-950 border-amber-400'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={isFulfilled}
+                                readOnly
+                                tabIndex={-1}
+                                className="w-3.5 h-3.5 accent-emerald-700 pointer-events-none"
+                              />
+                              <span>
+                                {isBusy
+                                  ? 'กำลังอัปเดต...'
+                                  : isFulfilled
+                                    ? 'ลูกค้าได้รับแล้ว'
+                                    : 'ยังไม่ได้รับ (กดติ๊กเมื่อได้รับแล้ว)'}
+                              </span>
+                            </button>
+                            {isFulfilled && (rec.fulfilledBy || rec.fulfilledAt) && (
+                              <p className="text-[10px] font-semibold text-emerald-800/85">
+                                {rec.fulfilledBy ? `โดย ${rec.fulfilledBy}` : ''}
+                                {rec.fulfilledBy && rec.fulfilledAt ? ' · ' : ''}
+                                {rec.fulfilledAt || ''}
+                              </p>
+                            )}
+                          </div>
+                        </td>
+                        {isFullAdmin && (
+                          <td className="py-3 px-3 text-right">
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteTarget(rec)}
+                              title="ลบรายการแลกของรางวัล"
+                              className="p-1.5 rounded-lg text-stone-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )
+        ) : filteredQuestClaims.length === 0 ? (
           <div className="py-10 text-center text-xs text-stone-400 border border-dashed border-amber-200 rounded-2xl">
-            ไม่พบประวัติการแลกของรางวัลที่ตรงตามเงื่อนไข
+            ไม่พบประวัติการรับของรางวัลจากเควสที่ตรงตามเงื่อนไข
           </div>
         ) : (
           <div className="overflow-x-auto border border-amber-200/80 rounded-2xl bg-white">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="bg-amber-50/75 border-b border-amber-200 text-red-950 font-extrabold">
-                  <th className="py-3 px-3">วัน/เวลาแลก</th>
+                  <th className="py-3 px-3">วัน/เวลากดรับ</th>
                   <th className="py-3 px-3">ลูกค้า (Member)</th>
-                  <th className="py-3 px-3">ของรางวัลที่แลก</th>
-                  <th className="py-3 px-3 text-right">ใช้ตำลึง</th>
-                  <th className="py-3 px-3">ผู้ทำรายการ / หมายเหตุ</th>
+                  <th className="py-3 px-3">ชื่อเควส &amp; รอบ</th>
+                  <th className="py-3 px-3">ของรางวัลจากเควส</th>
+                  <th className="py-3 px-3 text-right">โบนัสตำลึง</th>
                   <th className="py-3 px-3">สถานะรับของรางวัล</th>
                   {isFullAdmin && <th className="py-3 px-3 text-right">ลบ</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-amber-100">
-                {filteredRedemptions.map((rec) => {
-                  const matchedReward = rewardById.get(rec.rewardId);
-                  const matchedMember = memberById.get(Number(rec.memberId));
+                {filteredQuestClaims.map((cl) => {
+                  const matchedMember = memberById.get(Number(cl.memberId));
                   const tierObj = matchedMember
                     ? MEMBER_TIERS.find((t) => t.id === matchedMember.tier) || null
                     : null;
-                  const validImg =
-                    matchedReward?.imageUrl && isSafeHttpUrl(matchedReward.imageUrl);
-                  const isFulfilled = Boolean(rec.isFulfilled);
-                  const isBusy = busyRedemptionId === rec.id;
+                  const validImg = cl.rewardImageUrl && isSafeHttpUrl(cl.rewardImageUrl);
+                  const isFulfilled = Boolean(cl.isFulfilled);
+                  const isBusy = busyQuestClaimId === cl.id;
 
                   return (
                     <tr
-                      key={rec.id}
+                      key={cl.id}
                       className={
                         isFulfilled
                           ? 'bg-emerald-50/25 hover:bg-emerald-50/50'
@@ -2770,7 +4564,7 @@ export const CustomerRedemptionsTabContent: React.FC<CustomerRedemptionsTabProps
                       }
                     >
                       <td className="py-3 px-3 text-stone-600 whitespace-nowrap tabular-nums">
-                        {rec.redeemedAt}
+                        {cl.claimedAt}
                       </td>
                       <td className="py-3 px-3">
                         <div className="flex items-center gap-2">
@@ -2782,49 +4576,55 @@ export const CustomerRedemptionsTabContent: React.FC<CustomerRedemptionsTabProps
                             </span>
                           )}
                           <div>
-                            <p className="font-extrabold text-red-950">
-                              {rec.memberName}
-                            </p>
+                            <p className="font-extrabold text-red-950">{cl.memberName}</p>
                             <p className="text-[11px] text-stone-400 tabular-nums">
-                              {rec.memberCode || '—'}
+                              {cl.memberCode || '—'}
                             </p>
                           </div>
                         </div>
+                      </td>
+                      <td className="py-3 px-3">
+                        <p className="font-extrabold text-red-950">{cl.questTitle}</p>
+                        <p className="text-[11px] text-stone-500">
+                          {cl.questType === 'daily' ? 'เควสรายวัน (รี 00:00)' : 'เควสประจำรอบ'}
+                          {cl.claimPeriodKey ? ` · ${cl.claimPeriodKey}` : ''}
+                        </p>
                       </td>
                       <td className="py-3 px-3">
                         <div className="flex items-center gap-2.5">
                           <div className="w-10 h-10 rounded-xl border border-amber-200 bg-amber-50/70 overflow-hidden flex items-center justify-center shrink-0">
                             {validImg ? (
                               <img
-                                src={matchedReward!.imageUrl}
-                                alt={rec.rewardName}
+                                src={cl.rewardImageUrl}
+                                alt={cl.rewardName}
                                 referrerPolicy="no-referrer"
                                 className="w-full h-full object-cover"
                               />
                             ) : (
-                              <Gift className="w-4 h-4 text-amber-600" />
+                              <Target className="w-4 h-4 text-red-700" />
                             )}
                           </div>
-                          <span className="font-extrabold text-stone-900">
-                            {rec.rewardName}
-                          </span>
+                          <div>
+                            <span className="font-extrabold text-stone-900">
+                              {cl.rewardName}
+                            </span>
+                            {cl.note && (
+                              <p className="text-[11px] text-stone-400 mt-0.5">{cl.note}</p>
+                            )}
+                          </div>
                         </div>
                       </td>
-                      <td className="py-3 px-3 text-right font-extrabold text-amber-700 whitespace-nowrap tabular-nums">
-                        -{Number(rec.taelsSpent || 0).toLocaleString('th-TH')} ตำลึง
-                      </td>
-                      <td className="py-3 px-3 text-stone-600">
-                        <p className="font-semibold text-stone-700">{rec.redeemedBy}</p>
-                        {rec.note && (
-                          <p className="text-[11px] text-stone-400 mt-0.5">{rec.note}</p>
-                        )}
+                      <td className="py-3 px-3 text-right font-extrabold text-emerald-700 whitespace-nowrap tabular-nums">
+                        {Number(cl.rewardTaels || 0) > 0
+                          ? `+${Number(cl.rewardTaels).toLocaleString('th-TH')} ตำลึง`
+                          : '—'}
                       </td>
                       <td className="py-3 px-3">
                         <div className="space-y-1">
                           <button
                             type="button"
                             disabled={!isFullAdmin || isBusy}
-                            onClick={() => void handleToggle(rec)}
+                            onClick={() => void handleToggleQuest(cl)}
                             className={`px-3 py-1.5 rounded-xl border text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60 whitespace-nowrap ${
                               isFulfilled
                                 ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700'
@@ -2846,11 +4646,11 @@ export const CustomerRedemptionsTabContent: React.FC<CustomerRedemptionsTabProps
                                   : 'ยังไม่ได้รับ (กดติ๊กเมื่อได้รับแล้ว)'}
                             </span>
                           </button>
-                          {isFulfilled && (rec.fulfilledBy || rec.fulfilledAt) && (
+                          {isFulfilled && (cl.fulfilledBy || cl.fulfilledAt) && (
                             <p className="text-[10px] font-semibold text-emerald-800/85">
-                              {rec.fulfilledBy ? `โดย ${rec.fulfilledBy}` : ''}
-                              {rec.fulfilledBy && rec.fulfilledAt ? ' · ' : ''}
-                              {rec.fulfilledAt || ''}
+                              {cl.fulfilledBy ? `โดย ${cl.fulfilledBy}` : ''}
+                              {cl.fulfilledBy && cl.fulfilledAt ? ' · ' : ''}
+                              {cl.fulfilledAt || ''}
                             </p>
                           )}
                         </div>
@@ -2859,8 +4659,8 @@ export const CustomerRedemptionsTabContent: React.FC<CustomerRedemptionsTabProps
                         <td className="py-3 px-3 text-right">
                           <button
                             type="button"
-                            onClick={() => setConfirmDeleteTarget(rec)}
-                            title="ลบรายการแลกของรางวัล"
+                            onClick={() => setConfirmDeleteQuestClaim(cl)}
+                            title="ลบรายการรับของรางวัลเควส"
                             className="p-1.5 rounded-lg text-stone-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
                           >
                             <Trash2 className="w-4 h-4" />
@@ -2876,7 +4676,7 @@ export const CustomerRedemptionsTabContent: React.FC<CustomerRedemptionsTabProps
         )}
       </div>
 
-      {/* Delete Confirmation Modal */}
+      {/* Delete Redemption Confirmation Modal */}
       {confirmDeleteTarget && isFullAdmin && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#140303]/80 backdrop-blur-xs p-4">
           <div className="bg-[#fffdf8] w-full max-w-md rounded-3xl border-2 border-rose-400 p-6 shadow-2xl space-y-4">
@@ -2913,6 +4713,166 @@ export const CustomerRedemptionsTabContent: React.FC<CustomerRedemptionsTabProps
           </div>
         </div>
       )}
-    </div>
-  );
-};
+
+      {/* Delete Quest Claim Confirmation Modal */}
+      {confirmDeleteQuestClaim && isFullAdmin && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#140303]/80 backdrop-blur-xs p-4">
+          <div className="bg-[#fffdf8] w-full max-w-md rounded-3xl border-2 border-rose-400 p-6 shadow-2xl space-y-4">
+            <h4 className="text-base font-extrabold text-rose-950">
+              ยืนยันลบประวัติการรับของรางวัลเควส
+            </h4>
+            <p className="text-xs text-stone-600 leading-relaxed">
+              ต้องการลบรายการรับของรางวัลเควส{' '}
+              <strong>&quot;{confirmDeleteQuestClaim.rewardName}&quot;</strong> ({confirmDeleteQuestClaim.questTitle}) ของคุณ{' '}
+              <strong>{confirmDeleteQuestClaim.memberName}</strong> ใช่หรือไม่?
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteQuestClaim(null)}
+                className="px-4 py-2 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 text-xs font-bold cursor-pointer"
+              >
+                ยกเลิก
+              </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const target = confirmDeleteQuestClaim;
+                    setConfirmDeleteQuestClaim(null);
+                    await onDeleteGoldTaelQuestClaim(target.id);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs font-extrabold cursor-pointer"
+                >
+                  ยืนยันลบรายการ
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Reject Quest Submission Modal in Tab 8 */}
+        {rejectSubmissionTarget && isFullAdmin && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#140303]/80 backdrop-blur-xs p-4">
+            <div className="bg-[#fffdf8] w-full max-w-md rounded-3xl border-2 border-rose-400 p-6 shadow-2xl space-y-4">
+              <h4 className="text-base font-extrabold text-rose-950">
+                ส่งกลับหลักฐานเควส (ไม่ผ่านการตรวจสอบ)
+              </h4>
+              <p className="text-xs text-stone-600">
+                ลูกค้า <strong>{rejectSubmissionTarget.memberName}</strong> · เควส{' '}
+                <strong>&quot;{rejectSubmissionTarget.questTitle}&quot;</strong>
+              </p>
+              <div>
+                <label className="block text-xs font-bold text-stone-600 mb-1">
+                  เหตุผล / ข้อแนะนำให้ลูกค้าส่งรูปใหม่
+                </label>
+                <input
+                  type="text"
+                  maxLength={180}
+                  value={rejectSubmissionNote}
+                  onChange={(e) => setRejectSubmissionNote(e.target.value)}
+                  placeholder="เช่น รูปไม่ชัด / ยังไม่เห็นป้ายร้าน กรุณาถ่ายส่งใหม่อีกครั้ง"
+                  className="w-full rounded-xl border border-amber-300 bg-white px-3 py-2 text-xs font-semibold text-red-950 focus:outline-none focus:border-red-800"
+                />
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRejectSubmissionTarget(null)}
+                  className="px-4 py-2 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 text-xs font-bold cursor-pointer"
+                >
+                  ยกเลิก
+                </button>
+                <button
+                  type="button"
+                  disabled={busySubmissionId === rejectSubmissionTarget.id}
+                  onClick={async () => {
+                    const target = rejectSubmissionTarget;
+                    setBusySubmissionId(target.id);
+                    try {
+                      const ok = await onReviewGoldTaelQuestSubmission({
+                        submissionId: target.id,
+                        decision: 'rejected',
+                        reviewNote:
+                          rejectSubmissionNote.trim() ||
+                          'กรุณาอัปโหลดรูปหลักฐานใหม่อีกครั้ง',
+                      });
+                      if (ok) {
+                        setRejectSubmissionTarget(null);
+                        setRejectSubmissionNote('');
+                      }
+                    } finally {
+                      setBusySubmissionId(null);
+                    }
+                  }}
+                  className="px-4 py-2 rounded-xl bg-rose-700 hover:bg-rose-800 disabled:opacity-60 text-white text-xs font-extrabold cursor-pointer"
+                >
+                  ยืนยันส่งกลับให้ลูกค้าแก้ไข
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Delete Submission Confirmation Modal */}
+        {confirmDeleteSubmission && isFullAdmin && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#140303]/80 backdrop-blur-xs p-4">
+            <div className="bg-[#fffdf8] w-full max-w-md rounded-3xl border-2 border-rose-400 p-6 shadow-2xl space-y-4">
+              <h4 className="text-base font-extrabold text-rose-950">
+                ยืนยันลบรายการส่งหลักฐานเควส
+              </h4>
+              <p className="text-xs text-stone-600 leading-relaxed">
+                ต้องการลบหลักฐานเควส <strong>&quot;{confirmDeleteSubmission.questTitle}&quot;</strong>{' '}
+                ของคุณ <strong>{confirmDeleteSubmission.memberName}</strong> ใช่หรือไม่?
+              </p>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteSubmission(null)}
+                  className="px-4 py-2 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 text-xs font-bold cursor-pointer"
+                >
+                  ยกเลิก
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const target = confirmDeleteSubmission;
+                    setConfirmDeleteSubmission(null);
+                    await onDeleteGoldTaelQuestSubmission(target.id);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs font-extrabold cursor-pointer"
+                >
+                  ยืนยันลบรายการ
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Full-Size Photo Lightbox Modal */}
+        {submissionLightboxUrl && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-xs p-4"
+            onClick={() => setSubmissionLightboxUrl(null)}
+          >
+            <div
+              className="relative max-w-3xl w-full flex flex-col items-center gap-3"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <button
+                type="button"
+                onClick={() => setSubmissionLightboxUrl(null)}
+                className="self-end p-2 rounded-xl bg-red-800 hover:bg-red-700 text-amber-200 border border-amber-400/50 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+              <img
+                src={submissionLightboxUrl}
+                alt="Quest proof full preview"
+                className="max-h-[82vh] w-auto rounded-2xl border-2 border-amber-400/60 shadow-2xl object-contain bg-black"
+              />
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
